@@ -2,7 +2,7 @@
 
 > 🌐 **Language:** **English** | [한국어](ALGORITHMS_AND_RESEARCH.ko.md) | [Tiếng Việt](ALGORITHMS_AND_RESEARCH.vi.md)
 >
-> 📚 **Related Docs:** [README](../README.md) · [System Architecture](ARCHITECTURE.md)
+> 📚 **Related Docs:** [README](../README.md) · [System Architecture](ARCHITECTURE.md) · [Limitations & Known Issues](LIMITATIONS_AND_KNOWN_ISSUES.md)
 
 This document catalogs every algorithm actually implemented in **Research AI Web** (with exact source locations and complexities) alongside the verified academic papers, technical standards, and UI/UX benchmarks that guided the system's design.
 
@@ -11,11 +11,12 @@ This document catalogs every algorithm actually implemented in **Research AI Web
 ## Part 1: Implemented Algorithms
 
 ### 1.1. Multi-Agent Debate, Deep Context Budgets & Stateless Isolation
-- **Bounded Async Worker Pool (`src/lab/ResearchLabApp.tsx:runPerspectivesBatch`)**
-  - Spawns `min(maxConcurrency, targets.length)` concurrent async workers pulling from a shared perspective queue, paired with an `AbortController` so clicking **Dừng** cancels in-flight HTTP calls immediately and logs a `run_aborted` event.
+- **Bounded Async Worker Pool & Sequential Chat Mode (`src/lab/ResearchLabApp.tsx:runPerspectivesBatch`, `app/prompts.py`)**
+  - In **Research** mode, spawns `min(maxConcurrency, targets.length)` concurrent async workers pulling from a shared perspective queue, paired with an `AbortController` so clicking **Dừng** cancels in-flight HTTP/SSE calls immediately and logs `run_aborted`. In **Chat** mode, concurrency is pinned to `1` sequentially so AI #2 sees AI #1's response, using lighter conversational prompts (`is_chat_mode_message`) excluded from Blind Judge scoring.
   - **Round-Scoped Visibility & Deep Context (`app/prompts.py:format_conversation_history`, `build_perspective_prompts`)**: Round 0 runs each perspective independently (`peerMessages = undefined`), while cross-debate rounds pass prior-round arguments explicitly. Deep mode (`detailMode="deep"`) expands conversation budgets to `MAX_DEEP_HISTORY_CHARS = 60000`, preserves research dossiers up to `MAX_PRESERVED_RESEARCH_CHARS = 16000` chars/turn, and supplies up to `12000` chars per source instead of truncating older research turns at `240` chars.
-- **Stateless Ephemeral Prompt Compilation (`app/bridge.py:compile_stateless_user_prompt`, `chat_stateless`)**
-  - Compiles system role instructions, strict citation rules, source context `[S1]..[Sk]`, peer arguments, and user query into a single `role: "user"` payload with `X-DSH-Ephemeral: 1`, preventing Gemini Web from ignoring `role: "system"` and isolating Bridge workers from persistent sessions/ledgers.
+- **Stateless Ephemeral Compilation & SSE Liveness (`app/bridge.py:compile_stateless_user_prompt`, `chat_stateless`, `app/routes.py:_run_with_optional_sse`, `src/utils/api.ts:postSseWithLiveness`)**
+  - Compiles system role instructions, strict citation rules, source context `[S1]..[Sk]`, peer arguments, and user query into a single `role: "user"` payload with `X-DSH-Ephemeral: 1`, `X-DSH-Research-Mode: 1`, and `stream=True`.
+  - Replacing the old 180s hard timeout, `BridgeClient` consumes SSE frames + `: dsh-status` (`thought_preview`, `reply_preview`, trailing `<= 420` chars) with an `idle_timeout_s = 90s`; `routes.py` emits ~`2.5s` liveness heartbeats and the frontend enforces `STREAM_IDLE_TIMEOUT_MS = 90_000`. Legacy `hydrogen` aliases normalize to `gemini-neon` (`canonical_bridge_model`).
 
 ### 1.2. Gateway Routing, Ephemeral Balance & Failover
 - **Sticky Sessions vs. Fair Ephemeral Round-Robin + `X-Exclude-Lanes` (`bridge/app/gateway_router.py:reserve_lane`)**
@@ -28,10 +29,12 @@ This document catalogs every algorithm actually implemented in **Research AI Web
 - **Direct Fail-Closed Pinned-Lane Resolution (`app/bridge.py:resolve_lane_url`)**
   - When `pinnedLaneId` is specified (e.g., `acc2`), WebChat resolves the loopback worker URL via `/v1/lanes`, checks `_is_loopback_url()`, and dispatches directly—failing closed (`HTTP 502`) if disabled or unreachable.
 
-### 1.3. Cross-Account Blind Judge & Resilient JSON Recovery
-- **Bijective Identity Masking (`app/judge.py:synthesize_judge_report`, `mask_handles_in_text`, `unmask_handles_in_text`)**
-  - Builds a bidirectional alias table (`@handle ↔ Ứng viên A/B/C…`, also unmasking `Candidate A` variants) before sending transcripts to Judge, automatically collects debaters' `used_lanes` into `X-Exclude-Lanes`, embeds the `verifier.py` audit report into the prompt, and computes 3-axis Rubric totals (`total = round((evidence + logic + rebuttal) / 3.0, 1)`).
-  - Flags incomplete Judge JSON scores with `fallbackScored = true` (`5.0` baseline) and appends transparent `evaluationWarnings` instead of hallucinating scores.
+### 1.3. Multi-Run Blind Judge, Resilient JSON Recovery & ALCE Claim-Check
+- **Bijective Identity Masking & Order-Permuted Multi-Run Judge (`app/judge.py:synthesize_judge_report`, `candidate_order_for_run`)**
+  - Builds a bidirectional alias table (`@handle ↔ Ứng viên A/B/C…`, also unmasking `Candidate A` variants) before sending transcripts to Judge, executes `DEFAULT_JUDGE_RUNS = 2` passes (max `3`) with permuted candidate ordering to expose position bias, skips Chat-mode messages, forwards debaters' `used_lanes` via `X-Exclude-Lanes`, and flags `sameFamilyAsDebaters` when debaters and Judge share the same model family.
+  - Embeds the `verifier.py` audit report, computes 3-axis Rubric totals (`total = round((evidence + logic + rebuttal) / 3.0, 1)`), and flags `fallbackScored = true` (`5.0` baseline) with transparent `evaluationWarnings` if JSON scores are incomplete.
+- **ALCE-Style Sentence Claim Verification (`app/claim_check.py:run_claim_check`)**
+  - Samples cited `[S#]` sentences (balanced across `@handles`, prioritizing numeric claims), runs an independent anonymized LLM check (`MAX_SOURCE_CHARS_FOR_CLAIMS = 4000` chars/source), and applies a **deterministic verbatim-quote gate** that downgrades `supported`/`partial` verdicts to `unclear` unless the cited evidence quote matches the backing source text.
 - **String-Aware Balanced-Brace JSON Extraction (`app/bridge.py:parse_resilient_json`)**
   - Strips Markdown code fences, isolates the outermost `{...}` object via a quote/escape-aware $O(N)$ brace-depth scanner, tries `json.loads`, and falls back to `json_repair.repair_json`.
 

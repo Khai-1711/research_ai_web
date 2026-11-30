@@ -1,9 +1,12 @@
 import type {
   AIProviderConfig,
   BridgeHealth,
+  ComposerMode,
   ConversationHistoryItem,
   FlowEvent,
   LivingOutline,
+  LiveStreamStatus,
+  LiveTurnPhase,
   ModelOption,
   Perspective,
   ReportData,
@@ -13,6 +16,8 @@ import type {
   TurnVerification,
 } from '../types.ts';
 import { getStoredUiLanguage, translate } from './i18n.tsx';
+
+const STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 async function parseJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
@@ -232,6 +237,123 @@ export async function uploadPdfSourceApi(file: File): Promise<{ item: Omit<Sourc
   return parseJson<{ item: Omit<SourceItem, 'id'> }>(res);
 }
 
+async function readWithIdleWatchdog<T>(
+  reader: ReadableStreamDefaultReader<T>,
+  idleTimeoutMs: number
+): Promise<ReadableStreamReadResult<T>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Mất tín hiệu kết nối tới máy chủ nghiên cứu (quá thời gian chờ nhịp tim).'));
+        }, idleTimeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function postSseWithLiveness<T>(
+  path: string,
+  payload: unknown,
+  signal?: AbortSignal,
+  onStatus?: (status: LiveStreamStatus) => void
+): Promise<T> {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok) {
+    return parseJson<T>(res);
+  }
+
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ctype.includes('text/event-stream') || !res.body) {
+    return parseJson<T>(res);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let finalResult: T | undefined;
+  let streamError: Error | undefined;
+
+  const processFrame = (rawFrame: string) => {
+    const lines = rawFrame.split(/\r?\n/);
+    let evName = 'message';
+    const dataParts: string[] = [];
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        evName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataParts.push(line.slice(5).trim());
+      }
+    }
+    const dataStr = dataParts.join('\n').trim();
+    if (!dataStr) return;
+
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataStr) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (evName === 'status') {
+      const rawPhase = String(parsed.phase || 'waiting_gemini') as LiveTurnPhase;
+      onStatus?.({
+        phase: rawPhase,
+        laneId: typeof parsed.laneId === 'string' ? parsed.laneId : undefined,
+        model: typeof parsed.model === 'string' ? parsed.model : undefined,
+        thoughtChars: typeof parsed.thoughtChars === 'number' ? parsed.thoughtChars : undefined,
+        replyChars: typeof parsed.replyChars === 'number' ? parsed.replyChars : undefined,
+        thoughtPreview: typeof parsed.thoughtPreview === 'string' ? parsed.thoughtPreview : undefined,
+        replyPreview: typeof parsed.replyPreview === 'string' ? parsed.replyPreview : undefined,
+        heartbeat: Boolean(parsed.heartbeat),
+      });
+    } else if (evName === 'result') {
+      finalResult = parsed as unknown as T;
+    } else if (evName === 'error') {
+      streamError = new Error(String(parsed.error || 'Lỗi máy chủ nghiên cứu.'));
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await readWithIdleWatchdog(reader, STREAM_IDLE_TIMEOUT_MS);
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split(/\r?\n\r?\n/);
+      buffer = parts.pop() || '';
+      for (const frame of parts) {
+        processFrame(frame);
+        if (streamError) throw streamError;
+        if (finalResult !== undefined) return finalResult;
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      processFrame(buffer);
+      if (streamError) throw streamError;
+      if (finalResult !== undefined) return finalResult;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  throw new Error('Luồng kết nối đóng trước khi trả kết quả hoàn chỉnh.');
+}
+
 export async function runPerspectiveApi(
   payload: {
     perspective: Perspective;
@@ -242,8 +364,11 @@ export async function runPerspectiveApi(
     peerMessages?: Array<{ handle: string; content: string }>;
     laneId?: string;
     detailMode?: 'deep' | 'standard';
+    /** 'chat' = prompt Trò chuyện nhẹ; bỏ trống = Nghiên cứu (mặc định). */
+    mode?: ComposerMode;
   },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onStatus?: (status: LiveStreamStatus) => void
 ): Promise<{
   content: string;
   summary1Line: string;
@@ -256,13 +381,7 @@ export async function runPerspectiveApi(
   rawPrompt: string;
   provenance?: TurnProvenance;
 }> {
-  const res = await fetch('/api/ai/perspective', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-  return parseJson(res);
+  return postSseWithLiveness('/api/ai/perspective', payload, signal, onStatus);
 }
 
 export async function runSynthesizeApi(
@@ -286,7 +405,8 @@ export async function runSynthesizeApi(
     judgeRuns?: number;
     claimCheck?: boolean;
   },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onStatus?: (status: LiveStreamStatus) => void
 ): Promise<{
   report: ReportData;
   livingOutline: LivingOutline;
@@ -297,11 +417,5 @@ export async function runSynthesizeApi(
   modelUsed?: string;
   provenance?: TurnProvenance;
 }> {
-  const res = await fetch('/api/ai/synthesize', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
-  return parseJson(res);
+  return postSseWithLiveness('/api/ai/synthesize', payload, signal, onStatus);
 }

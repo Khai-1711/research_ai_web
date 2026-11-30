@@ -2,7 +2,7 @@
 
 > 🌐 **Ngôn ngữ:** [English](ALGORITHMS_AND_RESEARCH.md) | [한국어](ALGORITHMS_AND_RESEARCH.ko.md) | **Tiếng Việt**
 >
-> 📚 **Tài liệu liên quan:** [README](../README.vi.md) · [Kiến trúc Hệ thống](ARCHITECTURE.vi.md)
+> 📚 **Tài liệu liên quan:** [README](../README.vi.md) · [Kiến trúc Hệ thống](ARCHITECTURE.vi.md) · [Khuyết điểm & Khó khăn khi Sử dụng](LIMITATIONS_AND_KNOWN_ISSUES.vi.md)
 
 Tài liệu này tổng hợp đầy đủ các thuật toán thực sự đã cài đặt trong mã nguồn **Research AI Web** (kèm vị trí file và độ phức tạp), cùng danh sách các bài báo học thuật, tiêu chuẩn kỹ thuật và tài liệu UI/UX đã xác minh làm cơ sở thiết kế cho hệ thống.
 
@@ -11,11 +11,12 @@ Tài liệu này tổng hợp đầy đủ các thuật toán thực sự đã c
 ## Phần 1: Các Thuật toán đã Cài đặt trong Hệ thống
 
 ### 1.1. Điều phối Đa AI, Ngữ cảnh Chuyên sâu & Cô lập Phi trạng thái
-- **Bể Worker bất đồng bộ có giới hạn (`src/lab/ResearchLabApp.tsx:runPerspectivesBatch`)**
-  - Khởi chạy tối đa `min(maxConcurrency, targets.length)` worker bất đồng bộ rút dần từ hàng đợi góc nhìn chung, gắn `AbortController` để bấm **Dừng** là hủy ngay các phiên HTTP đang chạy và ghi sự kiện `run_aborted`.
+- **Bể Worker bất đồng bộ & Chế độ Trò chuyện tuần tự (`src/lab/ResearchLabApp.tsx:runPerspectivesBatch`, `app/prompts.py`)**
+  - Ở chế độ **Nghiên cứu**, khởi chạy tối đa `min(maxConcurrency, targets.length)` worker bất đồng bộ rút từ hàng đợi góc nhìn chung, gắn `AbortController` để bấm **Dừng** là hủy ngay HTTP/SSE và ghi `run_aborted`. Ở chế độ **Trò chuyện (`Chat`)**, hệ thống ép `concurrency = 1` để AI #2 thấy câu trả lời của AI #1, dùng prompt hội thoại nhẹ (`is_chat_mode_message`) và loại trừ các lượt này khỏi Trọng tài.
   - **Kiểm soát tầm nhìn theo vòng (Round-Scoped Visibility) & Ngữ cảnh Chuyên sâu (`app/prompts.py:format_conversation_history`, `build_perspective_prompts`)**: Vòng 0 chạy độc lập từng góc nhìn (`peerMessages = undefined`); từ vòng phản biện chéo trở đi mới truyền lập luận vòng trước. Chế độ **Tài liệu Chuyên sâu** mở ngân sách lịch sử lên `MAX_DEEP_HISTORY_CHARS = 60000`, bảo toàn hồ sơ tài liệu nghiên cứu tới `MAX_PRESERVED_RESEARCH_CHARS = 16000` ký tự/lượt và trích đoạn nguồn tới `12000` ký tự/nguồn thay vì cắt cụt ở mức `240` ký tự như các câu hỏi thường.
-- **Biên dịch Prompt Stateless Cô lập (`app/bridge.py:compile_stateless_user_prompt`, `chat_stateless`)**
-  - Gộp chỉ dẫn vai trò hệ thống, quy tắc trích dẫn nghiêm ngặt, kho nguồn `[S1]..[Sk]`, lập luận đồng nghiệp và câu hỏi vào đúng 1 tin nhắn `role: "user"`, gắn header `X-DSH-Ephemeral: 1` để Gemini Web không bỏ qua `role: "system"` và Bridge worker cô lập hoàn toàn lượt gọi khỏi lịch sử/ledger của phiên khác.
+- **Biên dịch Prompt Stateless Cô lập & SSE Liveness (`app/bridge.py:compile_stateless_user_prompt`, `chat_stateless`, `app/routes.py:_run_with_optional_sse`, `src/utils/api.ts:postSseWithLiveness`)**
+  - Gộp chỉ dẫn vai trò hệ thống, quy tắc trích dẫn nghiêm ngặt, kho nguồn `[S1]..[Sk]`, lập luận đồng nghiệp và câu hỏi vào đúng 1 tin nhắn `role: "user"`, gắn header `X-DSH-Ephemeral: 1` + `X-DSH-Research-Mode: 1` và bật `stream=True`.
+  - Thay cho giới hạn tổng 180s cứng, BridgeClient đọc khung SSE và dòng `: dsh-status` (`thought_preview`, `reply_preview`, giữ tối đa `420` ký tự cuối) với `idle_timeout_s = 90s`; `routes.py` phát nhịp tim ~`2.5s/lần` và frontend `api.ts` giữ watchdog `STREAM_IDLE_TIMEOUT_MS = 90_000`. Mọi alias model `hydrogen` cũ được chuẩn hóa về `gemini-neon` (`canonical_bridge_model`).
 
 ### 1.2. Định tuyến Gateway, Cân bằng Ephemeral & Chuyển luồng Chịu lỗi
 - **Phân biệt Phiên Bám (Sticky) và Ephemeral Round-Robin + `X-Exclude-Lanes` (`bridge/app/gateway_router.py:reserve_lane`)**
@@ -28,10 +29,12 @@ Tài liệu này tổng hợp đầy đủ các thuật toán thực sự đã c
 - **Giải địa chỉ Luồng Ghim cứng Fail-Closed (`app/bridge.py:resolve_lane_url`)**
   - Khi một AI hoặc Trọng tài có `pinnedLaneId` (vd `acc2`), WebChat tra URL worker qua Gateway `/v1/lanes`, kiểm tra `_is_loopback_url()`, và gửi thẳng tới worker đó — trả lỗi `HTTP 502` rõ ràng nếu luồng ghim đang TẮT/mất kết nối thay vì tự âm thầm nhảy sang tài khoản khác.
 
-### 1.3. Trọng tài Ẩn danh Chéo Tài khoản & Sửa JSON Chịu lỗi
-- **Ánh xạ song ánh Ẩn danh ↔ Thực danh (`app/judge.py:synthesize_judge_report`, `mask_handles_in_text`, `unmask_handles_in_text`)**
-  - Tạo bảng ánh xạ hai chiều `@handle ↔ Ứng viên A/B/C…` (kèm hỗ trợ giải mã cả biến thể `Candidate A`) trước khi gửi hội thoại cho Trọng tài, tự động thu thập tập `used_lanes` của các góc nhìn tranh luận để gửi `X-Exclude-Lanes` sang Bridge, nhúng trực tiếp biên bản đối chiếu khách quan từ `verifier.py` vào prompt Trọng tài, và chấm Rubric 3 trục: `total = round((evidence + logic + rebuttal) / 3.0, 1)`.
-  - Nếu Trọng tài trả thiếu điểm JSON của ứng viên nào, backend gắn cờ `fallbackScored = true` (mức cơ sở `5.0`) và hiển thị cảnh báo trong `evaluationWarnings` thay vì bịa điểm cao giả.
+### 1.3. Trọng tài Ẩn danh Đa lượt, Sửa JSON Chịu lỗi & Claim-Check ALCE
+- **Ánh xạ song ánh & Trọng tài Hoán vị Đa lượt (`app/judge.py:synthesize_judge_report`, `candidate_order_for_run`)**
+  - Tạo bảng ánh xạ hai chiều `@handle ↔ Ứng viên A/B/C…` (kèm hỗ trợ giải mã biến thể `Candidate A`) trước khi gửi hội thoại cho Trọng tài, chạy mặc định `DEFAULT_JUDGE_RUNS = 2` lượt (tối đa `3`) với thứ tự ứng viên hoán vị (`candidate_order_for_run`) để giảm thiên vị vị trí, loại trừ các tin nhắn chế độ Trò chuyện, thu thập `used_lanes` gửi `X-Exclude-Lanes` sang Bridge và phát hiện cùng họ mô hình (`sameFamilyAsDebaters`).
+  - Nhúng trực tiếp biên bản đối chiếu từ `verifier.py`, tính Rubric 3 trục `total = round((evidence + logic + rebuttal) / 3.0, 1)`, và gắn cờ `fallbackScored = true` (`5.0`) + `evaluationWarnings` nếu thiếu điểm JSON.
+- **Kiểm chứng mức câu khẳng định kiểu ALCE (`app/claim_check.py:run_claim_check`)**
+  - Trích tối đa N câu có `[S#]` cân bằng theo `@handle` và ưu tiên câu chứa số liệu, gọi 1 lượt LLM độc lập (tối đa `MAX_SOURCE_CHARS_FOR_CLAIMS = 4000` ký tự/nguồn, không gửi điểm hay danh tính Trọng tài), sau đó áp **chốt chặn tất định**: chỉ giữ nhãn `supported`/`partial` nếu đoạn bằng chứng LLM trích ra xuất hiện nguyên văn trong nguồn gốc, ngược lại hạ xuống `unclear`.
 - **Tách khối JSON cân bằng ngoặc có nhận biết chuỗi (`app/bridge.py:parse_resilient_json`)**
   - Gỡ khung code Markdown nếu có, chạy máy trạng thái đếm độ sâu ngoặc nhọn $O(N)$ có xử lý dấu nháy kép và ký tự thoát `\` để cô lập đúng đối tượng `{...}` ngoài cùng; thử `json.loads` chuẩn rồi dùng `json_repair.repair_json` sửa lỗi phẩy thừa hoặc cú pháp nhẹ.
 

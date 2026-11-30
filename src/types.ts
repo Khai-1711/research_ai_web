@@ -96,7 +96,10 @@ export interface TurnVerification {
   warningItems?: StructuredWarningItem[];
 }
 
-export type RoundKind = 'independent' | 'discuss' | 'rebuttal' | 'judge' | 'deep_research' | 'dossier';
+export type RoundKind = 'independent' | 'discuss' | 'rebuttal' | 'judge' | 'deep_research' | 'dossier' | 'chat';
+
+/** Chế độ soạn tin: 'research' (mặc định, phân tích có cấu trúc) | 'chat' (trò chuyện nhẹ, không tính vào đánh giá). */
+export type ComposerMode = 'research' | 'chat';
 
 export interface ChatMessage {
   id: string;
@@ -120,6 +123,8 @@ export interface ChatMessage {
   preserveFull?: boolean;
   fallbackFrom?: string;
   provenance?: TurnProvenance;
+  /** 'chat' = tin nhắn chế độ Trò chuyện → bị loại khỏi Trọng tài/kiểm chứng; vắng mặt = Nghiên cứu. */
+  mode?: ComposerMode;
   createdAt: string;
 }
 
@@ -334,6 +339,8 @@ export interface Room {
   livingOutline: LivingOutline;
   report?: ReportData;
   audit: AuditEntry[];
+  /** Chế độ soạn tin lần gần nhất của phòng; vắng mặt = 'research'. */
+  composerMode?: ComposerMode;
 }
 
 export interface RoomSummary {
@@ -417,4 +424,17 @@ export interface AppSettings {
   judgeRuns?: number;
   /** Bật bước kiểm "nguồn có ủng hộ từng câu khẳng định không" (mặc định bật). */
   claimCheck?: boolean;
+}
+
+export type LiveTurnPhase = 'queued_lock' | 'waiting_gemini' | 'thinking' | 'generating';
+
+export interface LiveStreamStatus {
+  phase: LiveTurnPhase;
+  laneId?: string;
+  model?: string;
+  thoughtChars?: number;
+  replyChars?: number;
+  thoughtPreview?: string;
+  replyPreview?: string;
+  heartbeat?: boolean;
 }

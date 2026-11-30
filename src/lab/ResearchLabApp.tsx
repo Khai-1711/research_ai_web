@@ -16,6 +16,7 @@ import type {
   AppSettings,
   BridgeHealth,
   ChatMessage,
+  ComposerMode,
   ConversationHistoryItem,
   LabViewTab,
   ModelOption,
@@ -81,12 +82,15 @@ function buildConversationHistorySnapshot(messages: ChatMessage[]): Conversation
       handle: m.handle,
       content: m.content.trim(),
       summary1Line: m.summary1Line,
-      preserveFull: Boolean(
-        m.preserveFull ||
-          m.pinnedToReport ||
-          m.senderType === 'system' ||
-          (m.handle && /nghiên_cứu|nghien_cuu|research|tài_liệu|tai_lieu/i.test(m.handle))
-      ),
+      // Tin nhắn Trò chuyện vẫn là ngữ cảnh nhưng không được giữ nguyên văn như hồ sơ nghiên cứu.
+      preserveFull:
+        m.mode !== 'chat' &&
+        Boolean(
+          m.preserveFull ||
+            m.pinnedToReport ||
+            m.senderType === 'system' ||
+            (m.handle && /nghiên_cứu|nghien_cuu|research|tài_liệu|tai_lieu/i.test(m.handle))
+        ),
     }));
 }
 
@@ -149,6 +153,11 @@ export function ResearchLabApp({
   const [nowMs, setNowMs] = useState(Date.now());
   const abortRef = useRef<AbortController | null>(null);
   const pipelineAbortedRef = useRef(false);
+  // Phòng nháp: tạo ở client, chỉ lưu lên server khi có nội dung (tin nhắn hoặc nguồn).
+  const draftRoomIdsRef = useRef<Set<string>>(new Set());
+  const draftCreateRef = useRef<Map<string, Promise<void>>>(new Map());
+  const isEmptyDraft = (r: Room) =>
+    draftRoomIdsRef.current.has(r.id) && r.messages.length === 0 && r.sources.length === 0;
 
   const activeRoom = rooms.find((r) => r.id === activeRoomId) || rooms[0] || null;
 
@@ -235,15 +244,43 @@ export function ResearchLabApp({
 
   const persistRoom = useCallback(async (updated: Room) => {
     setRooms((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    if (draftRoomIdsRef.current.has(updated.id)) {
+      const hasContent = updated.messages.length > 0 || updated.sources.length > 0;
+      if (!hasContent) return; // nháp rỗng: chỉ giữ ở client
+      draftRoomIdsRef.current.delete(updated.id);
+      const p = createRoomApi(updated)
+        .then(() => undefined)
+        .catch((err) => {
+          draftRoomIdsRef.current.add(updated.id);
+          setErrorBanner(err instanceof Error ? err.message : t('errCreateRoom'));
+        })
+        .finally(() => draftCreateRef.current.delete(updated.id));
+      draftCreateRef.current.set(updated.id, p);
+      await p;
+      return;
+    }
     try {
+      const pending = draftCreateRef.current.get(updated.id);
+      if (pending) await pending;
       await patchRoomApi(updated.id, updated);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : t('errSaveRoom'));
     }
   }, [t]);
 
+  const pruneEmptyDrafts = (keepId: string | null) => {
+    setRooms((prev) => {
+      const next = prev.filter((r) => r.id === keepId || !isEmptyDraft(r));
+      prev.forEach((r) => {
+        if (r.id !== keepId && isEmptyDraft(r)) draftRoomIdsRef.current.delete(r.id);
+      });
+      return next;
+    });
+  };
+
   const handleSelectRoom = (roomId: string) => {
     setActiveRoomId(roomId);
+    pruneEmptyDrafts(roomId);
     setViewTab('chat');
     setHighlightedSourceId(null);
     if (window.innerWidth < 1100) {
@@ -251,27 +288,27 @@ export function ResearchLabApp({
     }
   };
 
-  const handleCreateRoomFromPreset = async (preset: PerspectivePreset, customTitle?: string) => {
-    try {
-      const perspectives: Perspective[] = preset.perspectives.map((p, idx) => ({
-        ...p,
-        id: `p-${Date.now()}-${idx}`,
-      }));
-      const res = await createRoomApi({
-        title: customTitle || `Phòng mới · ${preset.name.split('·')[1]?.trim() || preset.name}`,
-        topicPrompt: '',
-        perspectives,
-        messages: [],
-        sources: [],
-        livingOutline: { consensus: [], contradictions: [], gaps: [] },
-        audit: [],
-      });
-      setRooms((prev) => [res.room, ...prev]);
-      setActiveRoomId(res.room.id);
-      setViewTab('chat');
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : t('errCreateRoom'));
-    }
+  const handleCreateRoomFromPreset = (preset: PerspectivePreset, customTitle?: string) => {
+    const ts = Date.now();
+    const now = new Date(ts).toISOString();
+    const id = `room-${ts}`;
+    const draft: Room = {
+      id,
+      title: customTitle || `Phòng mới · ${preset.name.split('·')[1]?.trim() || preset.name}`,
+      topicPrompt: '',
+      createdAt: now,
+      updatedAt: now,
+      perspectives: preset.perspectives.map((p, idx) => ({ ...p, id: `p-${ts}-${idx}` })),
+      messages: [],
+      sources: [],
+      livingOutline: { consensus: [], contradictions: [], gaps: [] },
+      audit: [],
+    };
+    pruneEmptyDrafts(null); // chỉ giữ tối đa 1 phòng nháp rỗng
+    draftRoomIdsRef.current.add(id);
+    setRooms((prev) => [draft, ...prev]);
+    setActiveRoomId(id);
+    setViewTab('chat');
   };
 
   const handleRenameRoom = async (roomId: string, newTitle: string) => {
@@ -283,6 +320,17 @@ export function ResearchLabApp({
   };
 
   const handleDeleteRoom = async (roomId: string) => {
+    if (draftRoomIdsRef.current.has(roomId)) {
+      draftRoomIdsRef.current.delete(roomId);
+      setRooms((prev) => {
+        const next = prev.filter((r) => r.id !== roomId);
+        if (activeRoomId === roomId && next[0]) {
+          setActiveRoomId(next[0].id);
+        }
+        return next;
+      });
+      return;
+    }
     try {
       await deleteRoomApi(roomId);
       setRooms((prev) => {
@@ -348,6 +396,16 @@ export function ResearchLabApp({
     });
   };
 
+  const confirmRemovePerspective = (perspectiveId: string) => {
+    if (!activeRoom || isBusy || activeRoom.perspectives.length <= 1) return;
+    const p = activeRoom.perspectives.find((x) => x.id === perspectiveId);
+    if (!p) return;
+    if (window.confirm(`${t('deleteRoleTitle')}: @${localizeHandle(p.handle, lang)}?`)) {
+      handleRemovePerspective(perspectiveId);
+    }
+  };
+  const canRemovePerspective = !!activeRoom && activeRoom.perspectives.length > 1 && !isBusy;
+
   const handleSavePreset = (name: string) => {
     if (!activeRoom) return;
     const newPreset: PerspectivePreset = {
@@ -401,6 +459,8 @@ export function ResearchLabApp({
     peerMessages?: Array<{ handle: string; content: string }>;
     pattern: 'direct' | 'council' | 'debate' | 'research';
     includeUserMessage?: boolean;
+    /** 'chat' = chế độ Trò chuyện: chạy tuần tự, AI sau thấy câu trả lời của AI trước trong cùng lượt. */
+    mode?: ComposerMode;
   }): Promise<Room> => {
     const {
       roomSnapshot,
@@ -413,7 +473,9 @@ export function ResearchLabApp({
       peerMessages,
       pattern,
       includeUserMessage = true,
+      mode = 'research',
     } = params;
+    const isChatMode = mode === 'chat';
 
     setErrorBanner(null);
     setIsBusy(true);
@@ -436,17 +498,19 @@ export function ResearchLabApp({
         ? buildConversationHistorySnapshot(roomSnapshot.messages)
         : [];
 
+    const userMsgId = `m-u-${Date.now()}`;
     let workingRoom: Room = {
       ...roomSnapshot,
+      // Tin nhắn Trò chuyện (vd. "chào 2 bạn") không được dùng làm tiêu đề phòng.
       title:
-        roomSnapshot.messages.length === 0 && isDefaultRoomTitle(roomSnapshot.title)
+        !isChatMode && roomSnapshot.messages.length === 0 && isDefaultRoomTitle(roomSnapshot.title)
           ? prompt.slice(0, 72)
           : roomSnapshot.title,
       messages: includeUserMessage
         ? [
             ...roomSnapshot.messages,
             {
-              id: `m-u-${Date.now()}`,
+              id: userMsgId,
               round,
               roundLabel,
               roundKind,
@@ -454,6 +518,7 @@ export function ResearchLabApp({
               senderType: 'user',
               content: prompt,
               citedSourceIds: [],
+              ...(isChatMode ? { mode: 'chat' as const } : {}),
               createdAt: new Date().toISOString(),
             },
           ]
@@ -496,6 +561,7 @@ export function ResearchLabApp({
       handle: t.handle,
       colorIndex: t.colorIndex,
       laneId: t.pinnedLaneId || lanes[idx % lanes.length],
+      modelLabel: t.modelLabel,
       startedAtMs: Date.now(),
       status: 'queued',
       roundLabel,
@@ -554,18 +620,53 @@ export function ResearchLabApp({
         }).catch(() => {});
 
         try {
+          // Chế độ Trò chuyện: dựng lại lịch sử từ workingRoom (đã gồm câu trả lời của các AI chạy trước
+          // trong lượt này), bỏ tin nhắn người dùng hiện tại vì đã gửi riêng ở trường prompt.
+          const turnHistory: ConversationHistoryItem[] = isChatMode
+            ? buildConversationHistorySnapshot(workingRoom.messages.filter((m) => m.id !== userMsgId))
+            : [];
           const result = await runPerspectiveApi(
-            {
-              perspective: p,
-              prompt,
-              sources: workingRoom.sources,
-              round,
-              conversationHistory: historySnapshot.length > 0 ? historySnapshot : undefined,
-              peerMessages: historySnapshot.length > 0 ? undefined : peerMessages,
-              laneId,
-              detailMode: settings.detailMode || 'deep',
-            },
-            controller.signal
+            isChatMode
+              ? {
+                  perspective: p,
+                  prompt,
+                  sources: workingRoom.sources,
+                  round,
+                  conversationHistory: turnHistory.length > 0 ? turnHistory : undefined,
+                  peerMessages: turnHistory.length > 0 ? undefined : peerMessages,
+                  laneId,
+                  mode: 'chat',
+                }
+              : {
+                  perspective: p,
+                  prompt,
+                  sources: workingRoom.sources,
+                  round,
+                  conversationHistory: historySnapshot.length > 0 ? historySnapshot : undefined,
+                  peerMessages: historySnapshot.length > 0 ? undefined : peerMessages,
+                  laneId,
+                  detailMode: settings.detailMode || 'deep',
+                },
+            controller.signal,
+            (st) => {
+              setActiveJobs((prev) =>
+                prev.map((j) =>
+                  j.perspectiveId === p.id
+                    ? {
+                        ...j,
+                        phase: st.phase,
+                        laneId: st.laneId || j.laneId,
+                        modelLabel: st.model || j.modelLabel,
+                        thoughtChars: st.thoughtChars ?? j.thoughtChars,
+                        replyChars: st.replyChars ?? j.replyChars,
+                        thoughtPreview: st.thoughtPreview || j.thoughtPreview,
+                        replyPreview: st.replyPreview || j.replyPreview,
+                        lastHeartbeatMs: Date.now(),
+                      }
+                    : j
+                )
+              );
+            }
           );
 
           const isDeepOrResearch =
@@ -591,9 +692,11 @@ export function ResearchLabApp({
             content: result.content,
             citedSourceIds: result.citedSourceIds,
             verification: result.verification,
-            preserveFull: isDeepOrResearch,
+            // Trò chuyện: không giữ nguyên văn như hồ sơ chuyên sâu.
+            preserveFull: isChatMode ? undefined : isDeepOrResearch,
             fallbackFrom: result.fallbackFrom,
             provenance: result.provenance,
+            ...(isChatMode ? { mode: 'chat' as const } : {}),
             createdAt: new Date().toISOString(),
           };
 
@@ -691,7 +794,10 @@ export function ResearchLabApp({
       }
     };
 
-    const concurrency = Math.max(1, Math.min(settings.maxConcurrency, targets.length));
+    // Trò chuyện: 1 luồng tuần tự để mỗi AI đáp lại được AI trước; Nghiên cứu giữ worker pool song song.
+    const concurrency = isChatMode
+      ? 1
+      : Math.max(1, Math.min(settings.maxConcurrency, targets.length));
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
 
     if (completedNodeIds.length > 0 && !controller.signal.aborted) {
@@ -736,6 +842,21 @@ export function ResearchLabApp({
       activeRoom.messages.length === 0
         ? 0
         : Math.max(...activeRoom.messages.map((m) => m.round)) + 1;
+
+    if ((activeRoom.composerMode ?? 'research') === 'chat') {
+      await runPerspectivesBatch({
+        roomSnapshot: activeRoom,
+        prompt,
+        targets,
+        round: nextRound,
+        roundLabel: `Vòng ${nextRound} · Trò chuyện (${targets.length})`,
+        roundKind: 'chat',
+        roundCount: targets.length,
+        pattern: targets.length >= 4 ? 'council' : 'direct',
+        mode: 'chat',
+      });
+      return;
+    }
 
     await runPerspectivesBatch({
       roomSnapshot: activeRoom,
@@ -786,12 +907,32 @@ export function ResearchLabApp({
     const controller = new AbortController();
     abortRef.current = controller;
     const runId = `judge-${Date.now()}`;
+    const judgeLaneDisplay =
+      (settings.judgeProviderId || 'bridge-local') === 'bridge-local' && settings.judgeLaneId
+        ? settings.judgeLaneId
+        : t('auto');
+    const judgeModelDisplay = settings.judgeModel || health?.defaultModel || 'gemini-neon';
+
+    setActiveJobs([
+      {
+        perspectiveId: 'judge-active',
+        handle: 'Trọng_tài',
+        colorIndex: 0,
+        laneId: judgeLaneDisplay,
+        modelLabel: judgeModelDisplay,
+        startedAtMs: Date.now(),
+        status: 'running',
+        roundLabel: t('judgeRoundTitle'),
+      },
+    ]);
 
     try {
       const res = await runSynthesizeApi(
         {
           roomTitle: roomSnapshot.title,
           messages: roomSnapshot.messages
+            // Tin nhắn chế độ Trò chuyện không được Trọng tài chấm/tổng hợp/kiểm chứng.
+            .filter((m) => m.mode !== 'chat')
             .filter((m) => (m.senderType === 'ai' && Boolean(m.handle)) || m.senderType === 'user')
             .map((m) => ({
               senderType: m.senderType,
@@ -814,7 +955,26 @@ export function ResearchLabApp({
               ? settings.judgeLaneId
               : undefined,
         },
-        controller.signal
+        controller.signal,
+        (st) => {
+          setActiveJobs((prev) =>
+            prev.map((j) =>
+              j.perspectiveId === 'judge-active'
+                ? {
+                    ...j,
+                    phase: st.phase,
+                    laneId: st.laneId || j.laneId,
+                    modelLabel: st.model || j.modelLabel,
+                    thoughtChars: st.thoughtChars ?? j.thoughtChars,
+                    replyChars: st.replyChars ?? j.replyChars,
+                    thoughtPreview: st.thoughtPreview || j.thoughtPreview,
+                    replyPreview: st.replyPreview || j.replyPreview,
+                    lastHeartbeatMs: Date.now(),
+                  }
+                : j
+            )
+          );
+        }
       );
 
       const nextRound =
@@ -876,6 +1036,7 @@ export function ResearchLabApp({
       return roomSnapshot;
     } finally {
       setIsBusy(false);
+      setActiveJobs([]);
       abortRef.current = null;
     }
   };
@@ -1325,7 +1486,7 @@ export function ResearchLabApp({
           onToggleTagGroup={handleToggleTagGroup}
           onAddPerspective={handleAddPerspective}
           onUpdatePerspective={handleUpdatePerspective}
-          onRemovePerspective={handleRemovePerspective}
+          onRemovePerspective={confirmRemovePerspective}
           onSavePreset={handleSavePreset}
           onOpenSettings={() => setSettingsOpen(true)}
           defaultTab={leftDefaultTab}
@@ -1350,33 +1511,48 @@ export function ResearchLabApp({
                       const dispHandle = localizeHandle(p.handle, lang);
                       const dispRole = localizeRoleName(p.name, lang);
                       return (
-                        <button
+                        <span
                           key={p.id}
-                          type="button"
-                          onClick={() => {
-                            setLeftDefaultTab('roster');
-                            setLeftOpen(true);
-                          }}
-                          title={t('aiChipTitle', {
-                            name: dispRole,
-                            acc: accLabel ? t('accPinned', { acc: accLabel }) : t('accAuto'),
-                          })}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)] transition-colors cursor-pointer max-w-[330px]"
+                          className="inline-flex items-center rounded-full border border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent)] transition-colors max-w-[330px]"
                         >
-                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                          <span className="font-semibold shrink-0" style={{ color }}>
-                            @{dispHandle}
-                          </span>
-                          <span className="text-[var(--ink-secondary)] truncate">{dispRole}</span>
-                          <span className="text-[10.5px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--ink-muted)] shrink-0">
-                            {p.modelLabel.replace(/^gemini-/, '')}
-                          </span>
-                          {accLabel && (
-                            <span className="text-[10.5px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-semibold shrink-0">
-                              {accLabel}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLeftDefaultTab('roster');
+                              setLeftOpen(true);
+                            }}
+                            title={t('aiChipTitle', {
+                              name: dispRole,
+                              acc: accLabel ? t('accPinned', { acc: accLabel }) : t('accAuto'),
+                            })}
+                            className={`inline-flex items-center gap-1.5 pl-2.5 ${canRemovePerspective ? 'pr-1' : 'pr-2.5'} py-1 min-w-0 cursor-pointer`}
+                          >
+                            <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                            <span className="font-semibold shrink-0" style={{ color }}>
+                              @{dispHandle}
                             </span>
+                            <span className="text-[var(--ink-secondary)] truncate">{dispRole}</span>
+                            <span className="text-[10.5px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--ink-muted)] shrink-0">
+                              {p.modelLabel.replace(/^gemini-/, '')}
+                            </span>
+                            {accLabel && (
+                              <span className="text-[10.5px] font-mono-num px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] font-semibold shrink-0">
+                                {accLabel}
+                              </span>
+                            )}
+                          </button>
+                          {canRemovePerspective && (
+                            <button
+                              type="button"
+                              onClick={() => confirmRemovePerspective(p.id)}
+                              title={t('deleteRoleTitle')}
+                              aria-label={`${t('deleteRoleTitle')} @${dispHandle}`}
+                              className="mr-1 p-0.5 rounded-full text-[var(--ink-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
                           )}
-                        </button>
+                        </span>
                       );
                     })}
                   <button
@@ -1406,8 +1582,6 @@ export function ResearchLabApp({
                       ? models
                       : [
                           { id: 'gemini-neon', label: t('model4NeonDesc'), providerId: 'bridge-local', providerName: 'Bridge' },
-                          { id: 'gemini-carbon', label: t('model4CarbonDesc'), providerId: 'bridge-local', providerName: 'Bridge' },
-                          { id: 'gemini-4-hydrogen', label: t('model4HydrogenDesc'), providerId: 'bridge-local', providerName: 'Bridge' },
                         ]
                     ).map((m) => (
                       <option key={`${m.providerId}::${m.id}`} value={`${m.providerId}::${m.id}`}>
@@ -1443,6 +1617,8 @@ export function ResearchLabApp({
                 onStopRunning={handleStopRunning}
                 onCitationClick={handleCitationClick}
                 onTogglePerspective={handleTogglePerspective}
+                onRemovePerspective={confirmRemovePerspective}
+                canRemovePerspective={canRemovePerspective}
                 onOpenRoster={() => {
                   setLeftDefaultTab('roster');
                   setLeftOpen(true);
@@ -1476,6 +1652,11 @@ export function ResearchLabApp({
                     detailMode: (settings.detailMode || 'deep') === 'deep' ? 'standard' : 'deep',
                   })
                 }
+                composerMode={activeRoom.composerMode ?? 'research'}
+                onChangeComposerMode={(mode) => {
+                  // Phòng ghi nhớ chế độ soạn tin gần nhất.
+                  void persistRoom({ ...activeRoom, composerMode: mode });
+                }}
                 onSend={handleSend}
                 onAutoDebate={handleAutoDebate}
                 onRunJudge={handleRunJudge}

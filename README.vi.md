@@ -2,124 +2,129 @@
 
 > 🌐 **Ngôn ngữ:** [English](README.md) | [한국어](README.ko.md) | **Tiếng Việt**
 >
-> 📚 **Tài liệu chuyên sâu:** [Kiến trúc Hệ thống](docs/ARCHITECTURE.vi.md) · [Thuật toán & Bài nghiên cứu tham khảo](docs/ALGORITHMS_AND_RESEARCH.vi.md)
+> 📚 **Tài liệu chuyên sâu:** [Kiến trúc Hệ thống](docs/ARCHITECTURE.vi.md) · [Thuật toán & Bài nghiên cứu tham khảo](docs/ALGORITHMS_AND_RESEARCH.vi.md) · [Khuyết điểm & Khó khăn khi Sử dụng](docs/LIMITATIONS_AND_KNOWN_ISSUES.vi.md)
 >
 > 🔗 **Kho mã nguồn:** https://github.com/Khai-1711/research_ai_web · **Bridge đi kèm:** https://github.com/Khai-1711/dsh-gemini-bridge
 
-**Research AI Web** là không gian nghiên cứu đa góc nhìn AI chạy hoàn toàn cục bộ (*local-first*), đi kèm bản đồ trực quan hóa luồng dữ liệu theo thời gian thực. Hệ thống kết hợp **Phòng Nghiên cứu thích ứng 1 → N AI** (`http://127.0.0.1:3000`), **Bản đồ Luồng AI trực quan độc lập** (`http://127.0.0.1:3000/flow`), bộ truy xuất học thuật mở không cần API key (**arXiv**, **OpenAlex**, **Wikipedia**, tự nâng cấp bài mở lên PDF toàn văn, trích xuất URL/PDF chống SSRF 5 chặng, nạp `.pdf` từ máy lên tới 15 MB), tầng **Kiểm chứng định lượng tự động (`verifier.py`)**, và hỗ trợ cắm đa nguồn AI: **DSH Gemini Bridge** đa tài khoản cô lập phi trạng thái (`acc1..accN`), **Gemini API chính thức**, hoặc bất kỳ API chuẩn **OpenAI-compatible** nào (OpenAI, DeepSeek, Groq, Ollama, llama.cpp).
+**Research AI Web** là không gian nghiên cứu đa góc nhìn AI chạy hoàn toàn cục bộ (*local-first*), đi kèm bản đồ trực quan hóa luồng dữ liệu theo thời gian thực. Hệ thống kết hợp **Phòng Nghiên cứu thích ứng 1 → N AI** (`http://127.0.0.1:3000`), **Bản đồ Luồng AI trực quan độc lập** (`http://127.0.0.1:3000/flow`), giao diện **5 ngôn ngữ (`VI / EN / ZH / JA / KO`)**, hai chế độ **Nghiên cứu** vs **Trò chuyện**, truyền phát **SSE Liveness** kèm xem trước suy luận trực tiếp (không còn trần cứng `180s`), bộ truy xuất học thuật mở không cần API key (**arXiv**, **OpenAlex**, **Wikipedia**, tự nâng cấp PDF toàn văn, trích xuất URL/PDF chống SSRF 5 chặng, nạp `.pdf` từ máy tới `15 MB`), hai tầng kiểm chứng (**`verifier.py`** định lượng + **`claim_check.py`** mức câu kiểu ALCE), Trọng tài ẩn danh đa lượt, và hỗ trợ cắm đa nguồn AI (**DSH Gemini Bridge** đa tài khoản cô lập, **Gemini API chính thức**, hoặc API **OpenAI-compatible**).
 
 ---
 
 ## Tính năng nổi bật
 
-### 1. Phòng Nghiên cứu Đa Góc Nhìn AI (`/`)
-- **Linh hoạt 1 → N góc nhìn AI trong cùng 1 phòng:** Tự động đổi mật độ hiển thị từ nghiên cứu 1-1 (mở toàn văn thoáng mắt) tới hội đồng nhiều AI (chuyển giữa `Thẻ gọn` và `Mở tất cả`, bật/tắt từng vai hoặc theo nhóm `#tag`, gọi đích danh `@vai` / `@#nhóm`, thanh tiến độ gom đợt).
-- **Cô lập phiên & Trọng tài chéo tài khoản (`X-DSH-Ephemeral` + `X-Exclude-Lanes`):** Mỗi lượt hỏi gửi header `X-DSH-Ephemeral: 1` để các luồng Gemini Web không rò rỉ ngữ cảnh hay ledger giữa các vai/phòng khác nhau; đồng thời Trọng tài tự động tránh các tài khoản `acc` đã tham gia tranh luận nếu còn tài khoản khỏe khác.
-- **Chọn riêng Model, Vai trò & Ghim cứng Tài khoản Bridge (`acc`):** Mỗi AI có `@tên_gọi`, chỉ dẫn vai trò, model riêng (`gemini-neon`, `gemini-carbon`, `gemini-4-hydrogen` hoặc model từ API Key), và có thể **ghim cứng vào từng tài khoản Bridge cụ thể** (`acc1`, `acc2`, `acc3`, …) hoặc để Gateway tự cân bằng tải.
-- **Quản lý Profile Vault & Tự tạo luồng ngay trên Web:** Bấm `Đăng nhập 1 lần` → `Xong & Sync`, chạy `Sync ngầm` (hoặc `Sync tất cả`), bấm `+ Thêm acc` để tạo luồng `.env.accN` mới, đặt tên gợi nhớ (lưu tại `data/lane_names.json`) và gán thẳng vào phòng.
+### 1. Phòng Nghiên cứu & Trò chuyện Đa AI (`/`)
+- **Hai chế độ trong một phòng — Nghiên cứu (`Nghiên cứu`) vs. Trò chuyện (`Trò chuyện`):**
+  - **Chế độ Nghiên cứu:** Các AI chạy song song theo `maxConcurrency`, giữ nghiêm ngặt quy tắc `[S#]` vs `[Suy luận từ S#]`, đối chiếu số liệu và được đưa vào chấm điểm Trọng tài.
+  - **Chế độ Trò chuyện:** Các AI chạy **tuần tự (`concurrency = 1`)** để AI sau đọc trọn vẹn câu trả lời của AI trước giống một nhóm chat tự nhiên, dùng prompt nhẹ không ép `"Kết luận:"`, và tự động **loại trừ khỏi đầu vào của Trọng tài** (`is_chat_mode_message`).
+- **Linh hoạt 1 → N góc nhìn AI & UX gọn nhẹ:**
+  - Chuyển đổi `Thẻ gọn` ↔ `Mở tất cả`, bật/tắt vai trò hoặc cụm `#tag`, xóa nhanh từng AI ngay trên thanh chip hoặc từng thẻ bằng nút `×` (kèm hộp thoại xác nhận), gõ `@` để mở menu gợi ý chọn vai bằng bàn phím (`ArrowUp`/`ArrowDown`/`Enter`/`Tab`/`Escape`, hỗ trợ bộ gõ IME), tạo phòng mới dạng **draft lười (Lazy Draft)** chỉ lưu xuống đĩa khi có tin nhắn hoặc nguồn đầu tiên, và đóng nhanh ngăn **Cài đặt** bằng `Esc` hoặc bấm ra nền tối.
+- **SSE Liveness & Xem trước trực tiếp (Không còn giới hạn 180s):**
+  - WebChat gọi Bridge qua luồng SSE (`stream=True`, header `X-DSH-Ephemeral: 1` + `X-DSH-Research-Mode: 1`) với nhịp tim giữ kết nối ~`2.5s/lần` và watchdog im lặng `90s`. Khi AI đang suy luận sâu hoặc đang viết, thẻ tiến độ hiện chấm xanh nhấp nháy cùng **khung xem trước trực tiếp** (tối đa `420` ký tự cuối của phần suy nghĩ nháp/trả lời).
+- **Chính sách Model Neon mặc định & Fallback Guest (`app/bridge.py`, `app/providers.py`):**
+  - Mặc định sử dụng **`gemini-neon`** trên Bridge (các model Hydrogen cũ đã được gỡ bỏ và mọi alias cũ đều ánh xạ về `gemini-neon`). Khi tài khoản Bridge đang ở chế độ **Guest** (không có danh sách model để chọn), hệ thống tự dùng model mặc định của Gemini Web (`gemini-auto`/`unspecified`), hoặc cho phép cắm **Gemini API Key** / **OpenAI-compatible** (OpenAI, DeepSeek, Groq, Ollama, llama.cpp).
+- **Cô lập phiên & Trọng tài ẩn danh đa lượt (`X-DSH-Ephemeral` + `X-Exclude-Lanes`):**
+  - Mỗi lượt hỏi gửi `X-DSH-Ephemeral: 1` để tránh rò rỉ ngữ cảnh/ledger giữa các luồng Bridge.
+  - Trọng tài ẩn danh chạy mặc định **`judgeRuns = 2` lượt** (tối đa `3`) với thứ tự ứng viên đảo chiều để giảm thiên vị vị trí, gửi `X-Exclude-Lanes` để tránh tài khoản vừa tranh luận, cảnh báo nếu cùng họ mô hình (`sameFamilyAsDebaters`), và chạy thêm lớp **`claim_check.py`** kiểm chứng câu bằng chứng nguyên văn.
 - **Deep Research Toàn văn PDF & Nạp PDF cục bộ:**
-  - Tìm kiếm song song **arXiv**, **OpenAlex** (tái dựng abstract từ chỉ mục đảo ngược) và **Wikipedia**, đồng thời tự động tải & trích xuất **Toàn văn PDF** (tới 20 trang, `16.000` ký tự) cho tới 3 nguồn mở đầu bảng.
-  - Hỗ trợ nạp trực tiếp tệp `.pdf` từ máy tính (`POST /api/research/upload-pdf`, tối đa **15 MB**, đọc tới **25 trang**), đính kèm URL công khai (kiểm tra SSRF tới 5 bước chuyển hướng) hoặc dán đoạn trích tay.
-  - Gắn nhãn mức độ nguồn rõ ràng **`Toàn văn`** (`full_text`), **`Chỉ Tóm tắt`** (`abstract_only`), **`Trích đoạn`** (`excerpt`) để người dùng và Trọng tài biết độ sâu bằng chứng thật.
-- **Tách bạch `[S#]` vs `[Suy luận từ S#]` & Kiểm chứng Định lượng (`app/verifier.py`):**
-  - Mọi AI bắt buộc chỉ gắn `[S#]` khi dữ kiện xuất hiện trực tiếp trong nguồn và dùng `[Suy luận từ S#]` cho phần tính toán/suy diễn thêm.
-  - Sau mỗi lượt AI, backend đối chiếu tất định số liệu (`%`, số thập phân, cỡ mẫu `n=...`), phát hiện mã `[S#]` bịa đặt và cảnh báo nếu trích dẫn từ nguồn chỉ có tóm tắt; kết quả kiểm chứng hiển thị ngay trong khung **Kiểm chứng tự động** dưới câu trả lời và đưa vào cho Trọng tài chấm điểm.
-- **Hiển thị Markdown học thuật & Trọng tài ẩn danh (Blind Judge):** Kết xuất đầy đủ bảng GFM, tiêu đề, khối trích dẫn, code block, huy hiệu trích dẫn bấm để tô sáng nguồn; Trọng tài che tên thành `Ứng viên A/B/C…`, xuất bảng Rubric 3 trục (`Bằng chứng` / `Logic` / `Phản biện`), **Dàn ý sống** và Báo cáo 5 mục (tải `.md`).
+  - Tìm kiếm song song **arXiv**, **OpenAlex** và **Wikipedia**, tự nâng cấp tới 3 nguồn mở đầu bảng lên **Toàn văn PDF** (`pypdf`, tối đa 20 trang / `16.000` ký tự), nạp PDF cục bộ tới **15 MB / 25 trang**, đọc URL công khai chống SSRF 5 chặng và gắn nhãn trung thực `Toàn văn` / `Chỉ Tóm tắt` / `Trích đoạn`.
+- **Giao diện 5 ngôn ngữ & Tự khớp ngôn ngữ trả lời:**
+  - Chuyển đổi toàn bộ giao diện (trừ một số trạng thái động) giữa **Tiếng Việt / English / 中文 / 日本語 / 한국어** (tự đồng bộ giữa các tab); AI và Trọng tài tự động trả lời theo ngôn ngữ câu hỏi của bạn.
 
 ### 2. Bản đồ Luồng AI Trực quan Độc lập (`/flow`)
-- **Tách biệt hoàn toàn (Zero Coupling):** Không chia sẻ DOM hay trạng thái nội bộ với giao diện Chat; chỉ lắng nghe SSE (`/api/rooms/{id}/events`) từ cùng tệp sự kiện append-only `events.jsonl`.
-- **Đồ thị Chặng & Trục hội tụ (Convergence Bus):** Bố trí chặng trái→phải (`Đầu vào → Hội đồng N AI → Trọng tài → Trả về Bạn`), tự chuyển từ đường cong Bezier riêng lẻ (1–4 AI) sang **Trục hội tụ dọc** (5+ AI) kèm rê chuột tô sáng tuyến thượng/hạ nguồn.
-- **Làn thời gian (Swimlane) & Phát lại từng bước:** Theo dõi thời gian chạy song song trên từng `acc1..accN` dạng Gantt, tua lại từng bước và kiểm tra prompt thô ở ngăn phải không che khuất nút.
+- **Tách biệt hoàn toàn (Zero Coupling):** Không chia sẻ DOM hay trạng thái React với Lab UI; chỉ lắng nghe SSE (`/api/rooms/{id}/events`) từ tệp `events.jsonl`.
+- **Đồ thị Chặng & Trục hội tụ (Convergence Bus):** Hiển thị luồng trái→phải (`Đầu vào → Hội đồng N AI → Trọng tài → Trả về Bạn`), tự chuyển sang **Trục hội tụ dọc** từ 5 AI trở lên kèm tô sáng nhánh thượng/hạ nguồn.
+- **Làn thời gian (Swimlane) & Phát lại từng bước:** Theo dõi thời gian chạy song song/tuần tự trên từng `acc1..accN`, tua lại sự kiện và soi prompt thô.
+
+---
+
+## Khuyết điểm, Giới hạn & Khó khăn khi Sử dụng (Backend & Frontend)
+
+> 📄 Xem bản phân tích chi tiết kèm file/hằng số cụ thể tại: **[Khuyết điểm & Khó khăn khi Sử dụng](docs/LIMITATIONS_AND_KNOWN_ISSUES.vi.md)**.
+
+### Tóm tắt phía Backend & Tích hợp Bridge
+- **Tốn ngữ cảnh lặp & tạo nhiều chat đơn trên Gemini Web (`X-DSH-Ephemeral: 1`):** Vì không giữ `cid` từ xa, WebChat gửi lại lịch sử phòng cục bộ mỗi lượt; hội thoại rất dài bị nén vòng cũ thành tóm tắt 1 dòng (`summary1Line`, user prompt cũ cắt ở `240` ký tự ngoài vùng bảo toàn) dưới trần `60.000` ký tự (Chuyên sâu) / `8.000` ký tự (Tiêu chuẩn), dễ rơi chi tiết nhỏ và tạo nhiều phiên lẻ trong sidebar Gemini Web.
+- **Rủi ro từ cookie Gemini Web không chính thức:** Khi không dùng API Key trả phí, phiên Bridge có thể hết hạn cookie, vướng Chrome DBSC, chuyển hướng đăng nhập hoặc đứt luồng (`1213`). Thao tác `Đăng nhập 1 lần` yêu cầu chạy máy chủ trên Desktop thật (không hoạt động trong môi trường sandbox ẩn).
+- **Watchdog im lặng 90s & không nối lại SSE khi F5:** Dù đã bỏ trần cứng `180s`, nếu Bridge im lặng hoàn toàn quá `90s` luồng vẫn hủy; tải lại trang (`F5`) giữa chừng sẽ ngắt SSE và không re-attach lại vào lượt đang chạy.
+- **Lưu trữ file phẳng & chưa có đa người dùng:** Dữ liệu ở `data/rooms/<room_id>/` chưa có khóa ghi đồng thời giữa nhiều tab Lab, chưa có đăng nhập/phân quyền và chưa có tìm kiếm toàn cục giữa các phòng.
+- **Giới hạn nguồn học thuật & Trọng tài:** Bài đóng phí chỉ có `abstract_only`; PDF máy chỉ nhận tối đa `15 MB / 25 trang` và không hỗ trợ OCR cho PDF scan ảnh; URL động JS không đọc được; Trọng tài đa lượt (`judgeRuns=2`) + `claimCheck` làm chậm và tốn 3–4 lượt gọi AI mỗi lần chốt, đồng thời mỗi nguồn đưa vào Trọng tài/Claim-Check bị cắt ở `6.000` / `4.000` ký tự.
+
+### Tóm tắt phía Frontend / UX
+- **Phân mảnh lưu trữ:** Phòng/nguồn nằm trên đĩa server (`data/`), còn cấu hình (`maxConcurrency`, `judgeModel`, `judgeRuns`, `claimCheck`, `detailMode`), preset tùy chỉnh và ngôn ngữ nằm trong `localStorage` của trình duyệt — đổi trình duyệt khác sẽ mất cài đặt.
+- **Hai điểm `+` dễ gây nhầm:** Nút `+ Thêm AI / gán acc` trên thanh chip mở **Cài đặt** (tài khoản/API), còn thêm `@vai` vào phòng lại nằm ở tab Góc nhìn trong **Ngăn trái (`[`)**.
+- **Một số chuỗi động vẫn giữ tiếng Việt:** Nhãn tĩnh hỗ trợ 5 ngôn ngữ nhưng chuỗi trạng thái SSE trực tiếp (`formatLivePhaseText`) và tiền tố `Phòng mới · …` hiện vẫn dùng tiếng Việt.
+- **Bản xem trước live là text thô & Chat mode tuần tự:** Khi đang chạy chỉ hiện `420` ký tự cuối dạng plain text (hết lượt mới render Markdown đầy đủ); ở chế độ Trò chuyện (`concurrency = 1`), AI #1 chậm sẽ kéo các AI sau chờ theo.
+- **Thiếu thao tác nâng cao trên UI:** Xóa vai trò vẫn dùng `window.confirm` gốc trình duyệt; chưa có rẽ nhánh hội thoại (fork), sửa prompt giữa luồng để chạy lại, hay kéo-thả file `.pdf` trực tiếp vào khung nhập.
 
 ---
 
 ## Hướng dẫn sử dụng giao diện Web (Từ A–Z)
 
-### Bước 1 — Khởi động & Kiểm tra kết nối AI (`⚙️ Cài đặt`)
-1. Mở trình duyệt vào `http://127.0.0.1:3000`.
-2. Nếu thanh cảnh báo phía trên báo chưa đăng nhập Cookie (Guest Mode) hoặc có tài khoản bị trùng nhau, bấm nút **Cài đặt** (biểu tượng bánh răng trên thanh đỉnh).
-3. Trong mục **Nguồn AI đã kết nối → Từng tài khoản Bridge**:
-   - Bấm **Đăng nhập 1 lần** ở `acc1`, đăng nhập Google/Gemini trong cửa sổ trình duyệt vừa mở rồi bấm **Xong & Sync**.
-   - Nếu có thêm tài khoản Google khác, bấm **Thêm acc** (cạnh nút **Sync tất cả**) để tạo luồng `acc2`, `acc3`… và đăng nhập từng tài khoản độc lập. Ở các lần mở máy sau, chỉ cần bấm **Sync ngầm** hoặc **Sync tất cả** (~3–5 giây, không mở tab).
-   - Bấm **Tên** để đặt tên gợi nhớ (vd `Acc Nghiên Cứu`, `Acc Phản Biện`), bấm **Test** để kiểm tra kết nối, hoặc bấm **Gán vai** để đưa luôn acc đó thành 1 AI trong phòng.
-   - Hoặc bấm **Thêm AI** ở đầu mục để cắm **Gemini API Key** / **OpenAI-compatible** (OpenAI, DeepSeek, Groq, Ollama…).
-4. Ở phía dưới ngăn **Cài đặt**, chỉnh **Số luồng chạy song song (`maxConcurrency`)** sao cho không vượt quá số `acc` đang khỏe nếu muốn chạy cùng lúc nhiều AI không phải xếp hàng.
+### Bước 1 — Khởi động & Kết nối AI (`⚙️ Cài đặt`)
+1. Mở trình duyệt tại `http://127.0.0.1:3000`.
+2. Bấm **Cài đặt** (bánh răng góc trên bên phải) để xem kết nối Bridge (`acc1..accN`) hoặc bấm **Thêm AI** để gắn **Gemini API Key** / **OpenAI-compatible**.
+3. Với Bridge: bấm **Đăng nhập 1 lần** → đăng nhập Google/Gemini trên cửa sổ trình duyệt vừa mở → bấm **Xong & Sync** (các lần sau chỉ cần **Sync ngầm** hoặc **Sync tất cả**). Nếu không chọn model hoặc dùng Guest, hệ thống tự fallback về model mặc định của Gemini Web.
+4. Chỉnh **Số luồng chạy song song (`maxConcurrency`)** không vượt quá số `acc` đang khỏe khi dùng chế độ Nghiên cứu. Có thể bấm `Esc` hoặc bấm vùng nền tối bên ngoài để đóng nhanh bảng Cài đặt.
 
 ### Bước 2 — Tạo Phòng & Phân công Hội đồng AI
-1. Mở ngăn trái bằng biểu tượng cạnh chữ **Research Lab** (hoặc bấm phím `[`):
-   - Tab phòng cho phép chọn phòng, đổi tên, xóa phòng hoặc tạo phòng mới từ mẫu gợi ý.
-   - Tab góc nhìn (hoặc bấm thẳng vào các chip trên thanh **Phân công AI:** ngay trên khung chat) cho phép **thêm/sửa `@Tên_AI`**, chọn **Model** (`gemini-carbon` để lập luận sâu/kỹ thuật, `gemini-neon` để phân tích sâu, `gemini-4-hydrogen` cho tác vụ nhanh), chọn **Tài khoản Bridge ghim riêng** (`acc1`, `acc2`…) hoặc để **Tự động**, và bật/tắt theo từng vai hay theo cụm `#tag`.
-2. Bên phải thanh **Phân công AI:** là bộ chọn **Model & Tài khoản cho Trọng tài** (`Acc: Tự động` sẽ tự động ưu tiên tài khoản khác với các AI vừa tranh luận để đảm bảo khách quan).
+1. Mở ngăn trái (**`[`**) để chuyển phòng, đổi tên/xóa phòng, tạo phòng từ mẫu (phòng mới là draft lười — không lưu rác lên đĩa nếu bạn chưa nhắn gì hoặc chưa nạp nguồn).
+2. Thêm/bật/tắt `@tên_AI` trong ngăn trái hoặc trên thanh **Phân công AI:**, bấm nút `×` nếu muốn bỏ bớt góc nhìn khỏi phòng, chọn model (`gemini-neon`, `gemini-carbon`, hoặc model từ API Key) và bộ chọn **Trọng tài** ở bên phải.
 
-### Bước 3 — Nạp Tài liệu & Bằng chứng Học thuật vào Kho nguồn (`]`)
-Mở ngăn phải bằng nút **Nguồn (N)** (hoặc phím `]`) để theo dõi các nguồn `[S1]..[Sk]`. Bạn có 3 cách nạp nguồn trước khi hỏi:
-1. **Tìm nguồn học thuật tự động (`Deep Research`):** Gõ chủ đề hoặc câu hỏi nghiên cứu vào ô nhập rồi bấm nút **Deep Research** ngay phía trên khung nhập. Hệ thống tự truy vấn arXiv, OpenAlex, Wikipedia, tự tải toàn văn PDF cho các bài báo mở và nạp danh sách `[S#]` vào Kho nguồn lẫn khung chat.
-2. **Nạp tệp PDF có sẵn trên máy hoặc dán URL/đoạn trích (`URL / Tài liệu`):**
-   - Bấm nút **URL / Tài liệu** phía trên khung nhập.
-   - Chọn **Chọn file PDF (.pdf) trên máy…** (hỗ trợ PDF có lớp chữ tới **15 MB**, trích xuất tới 25 trang), **hoặc** dán URL bài viết/arXiv/PDF công khai, **hoặc** dán trực tiếp tiêu đề & đoạn văn bản, rồi bấm **Thêm vào Kho nguồn**.
-3. **Kiểm tra độ sâu từng nguồn:** Trong ngăn phải **Kho nguồn (N)**, chú ý huy hiệu cạnh `[S#]`:
-   - **`Toàn văn`**: Đã có nội dung đầy đủ (PDF toàn văn / trang dài) để AI đối chiếu số liệu chi tiết.
-   - **`Chỉ Tóm tắt`**: Mới có Abstract; AI không được bịa chi tiết ngoài phần tóm tắt.
-   - Nút **In toàn bộ Kho nguồn vào Chat** dùng để chèn nhanh toàn bộ hồ sơ nguồn hiện tại thành tin nhắn hệ thống trong phòng.
+### Bước 3 — Nạp Nguồn & Bằng chứng Học thuật (`]`)
+Mở **Kho nguồn (`]`)** để theo dõi `[S1]..[Sk]`:
+1. **Deep Research:** Nhập chủ đề → bấm **Deep Research** (arXiv, OpenAlex, Wikipedia + tự nâng cấp tối đa 3 PDF mở).
+2. **Tệp PDF / URL / Đoạn trích (`URL / Tài liệu`):** Chọn file `.pdf` có lớp chữ tới **15 MB**, dán URL công khai hoặc văn bản trích đoạn.
+3. Kiểm tra huy hiệu **`Toàn văn`**, **`Chỉ Tóm tắt`**, hoặc **`Trích đoạn`** trên từng nguồn.
 
-### Bước 4 — Đặt câu hỏi, Thảo luận & Tổng hợp Trọng tài
-1. Bật/tắt chế độ **Tài liệu Chuyên sâu** ↔ **Chế độ Súc tích** ngay phía trên ô nhập (mặc định nên giữ **Tài liệu Chuyên sâu** để các vòng sau giữ được hồ sơ nghiên cứu dài tới `16.000` ký tự/bài và lịch sử tới `60.000` ký tự).
-2. Thực hiện theo 1 trong 2 cách:
-   - **Cách A — Chạy 1 chạm (`Chạy trọn quy trình`):** Gõ đề tài nghiên cứu rồi bấm **Chạy trọn quy trình** → Hệ thống tự chạy lần lượt **Deep Research + nạp nguồn** → **Vòng phân tích độc lập** → **Phản biện chéo** → **Trọng tài chốt**.
-   - **Cách B — Từng bước chủ động:**
-     1. Nhập câu hỏi và bấm **Gửi** (hoặc nhấn `Enter`, dùng `Shift+Enter` để xuống dòng). Có thể gõ `@tên_AI` hoặc `@#nhóm` trong câu hỏi (có menu gợi ý tự động) để chỉ gọi đích danh các góc nhìn cần thiết.
-     2. Bấm **Tự tranh luận vòng tiếp** để mọi AI đang bật đọc lập luận của nhau từ vòng trước và phản biện trực diện kẽ hở số liệu/logic.
-     3. Bấm **Trọng tài chốt** để tổng hợp & chấm điểm toàn bộ phiên thảo luận.
-   - Khi đang chạy, có thể bấm **Dừng** trên thẻ tiến độ bất cứ lúc nào để hủy ngay các lượt HTTP chưa xong.
+### Bước 4 — Chọn chế độ Nghiên cứu / Trò chuyện & Chạy
+1. Chọn giữa **Nghiên cứu** (song song, quy tắc trích dẫn `[S#]`, tính vào Trọng tài) và **Trò chuyện** (chạy tuần tự để AI đáp nối tiếp nhau, không ép khuôn báo cáo, loại trừ khỏi Trọng tài).
+2. Khi viết câu hỏi có thể gõ `@` và dùng phím mũi tên + `Enter`/`Tab` để chèn nhanh `@tên_AI` hoặc `@#nhóm`.
+3. Dùng **Chạy trọn quy trình** (Deep Research → Phân tích → Phản biện → Trọng tài) hoặc chạy từng bước (**Gửi** → **Tự tranh luận vòng tiếp** → **Trọng tài chốt**). Khi đang chạy có thể theo dõi khung xem trước trực tiếp hoặc bấm **Dừng** bất cứ lúc nào.
 
-### Bước 5 — Đọc, Kiểm chứng Kết quả & Quan sát Bản đồ Luồng (`/flow`)
-- **Đọc & kiểm nguồn ngay trong Chat:**
-  - Bấm trực tiếp vào huy hiệu `[S1]` trong câu trả lời để tự động mở ngăn phải và tô sáng đúng nguồn đó.
-  - Phân biệt rõ thẻ `[S1]` (sự kiện/số liệu có thật trong nguồn) với thẻ `[Suy luận · S1]` (suy diễn/phép tính AI tự suy ra từ nguồn).
-  - Mở hộp **Kiểm chứng tự động** dưới mỗi câu trả lời để xem số trích dẫn hợp lệ và tỷ lệ `Số liệu khớp: X/Y` do backend đối chiếu; bấm **Ghim vào Báo cáo**, **Hỏi riêng @…**, hoặc **Đưa vào So sánh** ngay cuối mỗi thẻ.
-- **4 tab làm việc trên thanh đỉnh:**
-  1. **Phòng chat**: Hội thoại đa góc nhìn (`Thẻ gọn` hoặc `Mở tất cả`) và thanh tìm ý / lọc theo `@vai`.
-  2. **So sánh**: Đặt song song 2–4 góc nhìn theo từng vòng; hỗ trợ bật nút **Ẩn danh: BẬT/TẮT** để tự đọc mù trước khi nhìn tên AI.
-  3. **Báo cáo**: Xem tổng hợp điều hành, **Kiểm chứng Toàn vẹn & Trích dẫn**, tranh luận còn mở, bảng điểm Rubric (`Bằng chứng` / `Logic` / `Phản biện` / `Tổng` — cảnh báo nhãn `Dự phòng` nếu Trọng tài trả thiếu điểm JSON) và bấm **Tải Báo cáo (.md)**.
-  4. **Kiểm chứng**: Xem prompt thô đầy đủ từng AI đã nhận theo từng vòng, cảnh báo `Fallback` (nếu có) và bấm **Tải events.jsonl gốc**.
-- **Quan sát trực quan trên Bản đồ Luồng (`Flow Map`):** Bấm nút **Flow Map** ở góc trên bên phải để mở `/flow`, xem sơ đồ chặng `Đầu vào → Hội đồng → Trọng tài → Trả về Bạn`, chuyển sang **Làn thời gian** để soi từng luồng `acc1..accN` chạy song song hay nối tiếp, hoặc tua lại từng sự kiện.
+### Bước 5 — Kiểm chứng Kết quả & Quan sát `/flow`
+- Bấm vào thẻ `[S#]` để nhảy tới nguồn tương ứng; kiểm tra hộp **Kiểm chứng tự động** (`Số liệu khớp: X/Y`) và báo cáo **Claim-Check** mức câu trên tab **Báo cáo**.
+- Mở **Flow Map** (`/flow`) để theo dõi DAG thực thi, làn thời gian `acc1..accN` và phát lại sự kiện.
 
 ---
 
-## Cấu trúc thư mục
+## Cấu trúc thư mục (`ban-main/webchat`)
 
 ```text
 research_ai_web/
-├── app/                         # Backend Python FastAPI (:3000) — 10 module đơn nhiệm vụ
+├── app/                         # Backend Python FastAPI (:3000) — 11 module đơn nhiệm vụ
 │   ├── main.py                  # Điểm vào FastAPI, gắn /api/* và phục vụ SPA từ dist/
-│   ├── config.py                # Cấu hình Settings nạp từ .env
-│   ├── bridge.py                # BridgeClient stateless (X-DSH-Ephemeral: 1), retry/backoff, ghim acc & sửa JSON
-│   ├── providers.py             # ProviderStore (Bridge / Gemini API / OpenAI-compat) & LaneNameStore
-│   ├── research.py              # Tìm kiếm song song arXiv/OpenAlex/Wikipedia, nâng cấp PDF toàn văn, đọc URL/PDF
+│   ├── config.py                # Cấu hình Settings nạp từ .env (DEFAULT_MODEL=gemini-neon)
+│   ├── bridge.py                # BridgeClient SSE Liveness (X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1), alias Neon, retry & JSON repair
+│   ├── providers.py             # ProviderStore (Bridge / Gemini API / OpenAI-compat), Guest model fallback & LaneNameStore
+│   ├── research.py              # Tìm kiếm song song arXiv/OpenAlex/Wikipedia, nâng cấp PDF toàn văn, đọc URL/PDF chống SSRF
 │   ├── verifier.py              # Kiểm chứng [S#] vs [Suy luận từ S#] và đối chiếu số liệu định lượng thuần Python
-│   ├── prompts.py               # Quản lý ngân sách ngữ cảnh đa vòng (60.000 ký tự Chuyên sâu) & quy tắc viết [S#]
-│   ├── judge.py                 # Trọng tài ẩn danh 2 chiều, tổng hợp điểm Rubric & tránh acc vừa tranh luận (X-Exclude-Lanes)
-│   ├── routes.py                # Router HTTP mỏng (/api/*, /api/research/upload-pdf) tái xuất helper tương thích ngược
-│   └── storage.py               # Lưu trữ nguyên tử trên đĩa (meta.json, sources.json, events.jsonl) & SSE
+│   ├── claim_check.py           # Kiểm chứng mức câu kiểu ALCE với chốt chặn trích dẫn nguyên văn
+│   ├── prompts.py               # Quản lý ngữ cảnh (60.000 ký tự Chuyên sâu), tách prompt Nghiên cứu vs Trò chuyện
+│   ├── judge.py                 # Trọng tài ẩn danh đa lượt (judgeRuns), Rubric 3 trục, X-Exclude-Lanes & cảnh báo cùng họ mô hình
+│   ├── routes.py                # Router HTTP/SSE (/api/*, /api/research/upload-pdf, heartbeat 2.5s)
+│   └── storage.py               # Lưu trữ nguyên tử trên đĩa (meta.json, sources.json, events.jsonl) & SSE pub/sub
 ├── src/                         # Frontend React 19 + TypeScript + Tailwind v4
-│   ├── App.tsx                  # Bộ định tuyến 2 giao diện (/ và /flow) + đồng bộ chủ đề giữa các tab
+│   ├── App.tsx                  # Bộ định tuyến 2 giao diện (/ và /flow) + đồng bộ chủ đề
 │   ├── lab/                     # Giao diện Research Lab (ResearchLabApp, GroupFeed, MarkdownText, Composer, Drawers, SecondaryViews)
 │   ├── flow/                    # Giao diện Flow Map độc lập (FlowMapApp, FlowCanvasSvg, SwimlaneView)
-│   ├── utils/                   # API client, lưu tùy chọn/xuất Markdown, định dạng tên acc
-│   ├── presets.ts               # Mẫu khởi tạo phòng 1 AI và 2 AI
+│   ├── utils/                   # api.ts (SSE Liveness watchdog 90s), citations.ts, i18n.tsx, localesCjk.ts, researchLabels.ts, themeAndExport.ts
+│   ├── presets.ts               # Mẫu khởi tạo phòng 1 AI và 2 AI (mặc định gemini-neon)
 │   └── types.ts                 # Kiểu dữ liệu TypeScript dùng chung
-├── tests/
-│   └── test_backend.py          # 27 integration & unit tests (pytest)
+├── tests/                       # 5 bộ kiểm thử Python (74 tests)
+│   ├── test_backend.py          # 30 tests: Bridge, SSE Liveness, Profile Vault, PDF/SSRF, Judge & Storage
+│   ├── test_chat_mode.py        # 8 tests: Chế độ Trò chuyện tuần tự & loại trừ khỏi Judge
+│   ├── test_model_alias.py      # 2 tests: Chuẩn hóa alias sang gemini-neon & không báo fallback giả
+│   ├── test_multilingual_regression.py  # 18 tests: Hồi quy đa ngôn ngữ VI/ZH/JA/KO & cảnh báo cấu trúc
+│   └── test_research_rigor.py   # 16 tests: Nhóm trích dẫn, làm tròn số liệu, claim-check, hoán vị Judge & họ mô hình
+├── tests_fe/
+│   └── citations.test.mts       # 2 unit tests frontend parser trích dẫn (node --test)
 ├── docs/
 │   ├── ARCHITECTURE.md / .ko.md / .vi.md
-│   └── ALGORITHMS_AND_RESEARCH.md / .ko.md / .vi.md
-├── public/assets/aistudio/      # Tài liệu PDF đặc tả UI/UX và Flow Map
+│   ├── ALGORITHMS_AND_RESEARCH.md / .ko.md / .vi.md
+│   └── LIMITATIONS_AND_KNOWN_ISSUES.md / .ko.md / .vi.md
 ├── requirements.txt             # Thư viện Python (kèm pypdf trích xuất PDF)
 ├── package.json                 # Thư viện React + Vite + TypeScript
-├── .env.example                 # File cấu hình mẫu
-├── README.md                    # Giới thiệu tiếng Anh (English)
-├── README.ko.md                 # Giới thiệu tiếng Hàn (한국어)
-└── README.vi.md                 # Giới thiệu tiếng Việt (file này)
+├── .env.example                 # File cấu hình mẫu (DEFAULT_MODEL=gemini-neon)
+├── README.md / README.ko.md / README.vi.md
 ```
 
 ---
@@ -130,8 +135,8 @@ research_ai_web/
 - **Python 3.12+**
 - **Node.js 22+** (để build giao diện React; Vite 8 yêu cầu Node 22+)
 - **Nguồn AI (chọn 1 hoặc dùng song song):**
-  - Cụm **DSH Gemini Bridge** đa tài khoản ([Khai-1711/dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)) đang chạy tại `http://127.0.0.1:10000`, **và/hoặc**
-  - **Gemini API Key** / **API chuẩn OpenAI** (OpenAI, DeepSeek, Groq, Ollama, llama.cpp) nạp trực tiếp trong ngăn **Cài đặt**.
+  - Cụm **DSH Gemini Bridge** đa tài khoản ([Khai-1711/dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)) chạy cục bộ (mặc định `http://127.0.0.1:10000`), **và/hoặc**
+  - **Gemini API Key** / **API chuẩn OpenAI** thêm trực tiếp trong ngăn **Cài đặt**.
 
 ### 1. Cài thư viện & Build giao diện (trong `webchat/`)
 ```bash
@@ -151,36 +156,22 @@ npm run build
 cp .env.example .env
 python -m app.main
 ```
-*(Nếu dùng bộ khởi động hợp nhất ở thư mục cha chứa cả `bridge/` và `webchat/`, có thể chạy `python start.py` để bật cả Gateway, các worker `acc1..N` và WebChat cùng lúc.)*
-
 Mở trên trình duyệt:
 - **Phòng Nghiên cứu (Research Lab):** `http://127.0.0.1:3000`
 - **Bản đồ Luồng AI (Flow Map):** `http://127.0.0.1:3000/flow`
 
-### 3. Chạy kiểm thử tự động & kiểm tra kiểu
+### 3. Chạy toàn bộ kiểm thử tự động & kiểm tra build
 ```bash
-pytest -v
+pytest tests/ -q
+node --test tests_fe/citations.test.mts
 npx tsc --noEmit
+npm run build
 ```
 
 ---
 
-## An toàn & Bảo mật
+## Kiểm thử tự động đã xác minh
 
-- **Cô lập bí mật cục bộ:** Lịch sử phòng (`data/rooms/`), API key (`data/providers.json`), tên acc tự đặt (`data/lane_names.json`) và các tệp `.env` được chặn commit trong `.gitignore`. Toàn bộ API key được che (`AIza...9x2Q`) trước khi trả ra giao diện.
-- **Cô lập phiên Bridge (`X-DSH-Ephemeral: 1`):** Mỗi lượt nghiên cứu chạy độc lập hoàn toàn trên Bridge, không đọc/ghi vào sổ ghi nhớ hoặc tệp handoff của các tác vụ khác và không lưu đè trạng thái phiên chat.
-- **Chống SSRF đa chặng:** Mọi URL nạp vào Deep Research hoặc tự tải PDF nguồn mở đều được kiểm tra dải IP công khai (chặn loopback, mạng nội bộ, link-local) trước khi kết nối và tại từng bước chuyển hướng `Location` tối đa 5 chặng (`app/research.py`).
-- **Tải PDF an toàn:** Tệp `.pdf` tải lên qua `/api/research/upload-pdf` bị chặn ở ngưỡng **15 MB**, kiểm tra chữ ký `%PDF-`, và báo lỗi rõ nếu PDF chỉ là bản quét hình ảnh chưa có lớp chữ.
-- **Ghim acc khóa Loopback & Fail-Closed:** Địa chỉ worker tra qua `/v1/lanes` bắt buộc thuộc loopback (`127.0.0.1` / `localhost` / `::1`); nếu acc được ghim đang TẮT thì trả lỗi `HTTP 502` rõ ràng thay vì tự nhảy âm thầm sang acc khác.
-
----
-
-## Kiểm thử tự động đã xác minh (`tests/test_backend.py`)
-
-`pytest -v` — **27/27 passed**:
-- Nhóm Bridge & Định tuyến (`test_compile_stateless_merges_system_into_user_prompt`, `test_health_accurately_counts_workers_and_detects_guest_mode`, `test_perspective_uses_single_user_message_reads_gateway_lane_and_retries_429`, `test_lane_rename_and_pinned_lane_direct_routing`, `test_bridge_ephemeral_and_synthesize_exclude_lanes`)
-- Nhóm Profile Vault & Proxy Cookie (`test_health_merges_profile_vault_and_detects_duplicate_account_keys`, `test_lane_profile_vault_proxy_endpoints_forward_origin_and_payloads`, `test_lane_profile_vault_propagates_bridge_error_as_502`)
-- Nhóm Ngữ cảnh Đa vòng & Chế độ Chuyên sâu (`test_perspective_round_0_omits_conversation_history_block`, `test_perspective_round_1_includes_full_latest_round_roles`, `test_perspective_compresses_older_rounds_and_respects_max_history_chars`, `test_perspective_prefers_conversation_history_over_peer_messages_and_keeps_legacy_fallback`, `test_research_role_unlocks_deep_length_and_preserves_full_dossier_for_critics`)
-- Nhóm Trọng tài ẩn danh & Sửa JSON (`test_resilient_json_parses_fenced_and_trailing_comma`, `test_synthesize_handles_malformed_json_and_unmasks_aliases`, `test_judge_prompt_includes_source_excerpts_and_user_turns`, `test_judge_missing_scores_marks_fallback_instead_of_fake_8_0`, `test_judge_bidirectional_anonymization_masks_and_unmasks_all_fields`)
-- Nhóm Tìm kiếm Học thuật, PDF, SSRF & Kiểm chứng (`test_ssrf_blocks_loopback_and_private_ips`, `test_research_query_normalization_and_long_source_excerpts`, `test_fetch_url_multi_hop_redirect_and_ssrf_block`, `test_upload_pdf_extracts_fulltext_and_rejects_invalid_bytes`, `test_search_upgrades_open_access_arxiv_to_fulltext_pdf`, `test_verifier_detects_fabricated_numbers_and_distinguishes_inferences`)
-- Nhóm Lưu trữ & Nhà cung cấp (`test_room_crud_and_flow_events_jsonl`, `test_providers_mask_secrets_and_models_discovery`, `test_empty_storage_creates_single_clean_room_without_examples`)
+- **`pytest tests/ -q` — 74/74 passed** (qua 5 tệp test: `test_backend.py` [30], `test_chat_mode.py` [8], `test_model_alias.py` [2], `test_multilingual_regression.py` [18], `test_research_rigor.py` [16]).
+- **`node --test tests_fe/citations.test.mts` — 2/2 passed** (mở rộng dải trích dẫn `[S1-S3]`, tách token nội tuyến đa ngôn ngữ).
+- **`npx tsc --noEmit` & `npm run build`** — biên dịch sạch không lỗi TypeScript.

@@ -2,113 +2,125 @@
 
 > 🌐 **Language:** **English** | [한국어](README.ko.md) | [Tiếng Việt](README.vi.md)
 >
-> 📚 **Documentation:** [System Architecture](docs/ARCHITECTURE.md) · [Algorithms & Research References](docs/ALGORITHMS_AND_RESEARCH.md)
+> 📚 **Documentation:** [System Architecture](docs/ARCHITECTURE.md) · [Algorithms & Research References](docs/ALGORITHMS_AND_RESEARCH.md) · [Limitations & Known Issues](docs/LIMITATIONS_AND_KNOWN_ISSUES.md)
 >
 > 🔗 **Repository:** https://github.com/Khai-1711/research_ai_web · **Companion Bridge:** https://github.com/Khai-1711/dsh-gemini-bridge
 
-**Research AI Web** is a local-first multi-perspective AI research workspace and real-time execution visualizer. It combines an adaptive **1 → N AI Research Lab** (`http://127.0.0.1:3000`), an independent **Visual AI Flow Map** (`http://127.0.0.1:3000/flow`), zero-API-key open academic retrieval (**arXiv**, **OpenAlex**, **Wikipedia**, automatic OA full-text PDF upgrade, 5-hop SSRF-guarded URL/PDF fetching, and local `.pdf` upload up to 15 MB), a deterministic **Citation & Quantitative Verifier (`app/verifier.py`)**, and pluggable AI providers: stateless ephemeral multi-account **DSH Gemini Bridge** (`acc1..accN`), **Gemini Official API**, and any **OpenAI-compatible API** (OpenAI, DeepSeek, Groq, Ollama, llama.cpp).
+**Research AI Web** is a local-first multi-perspective AI research workspace and real-time execution visualizer. It combines an adaptive **1 → N AI Research Lab** (`http://127.0.0.1:3000`), an independent **Visual AI Flow Map** (`http://127.0.0.1:3000/flow`), a **5-language UI (`VI / EN / ZH / JA / KO`)** with automatic reply-language matching, dual **Research** and **Chat** composer modes, **SSE Liveness** with live thinking/reply preview (removing the legacy `180s` hard cutoff), zero-API-key academic retrieval (**arXiv**, **OpenAlex**, **Wikipedia**, OA full-text PDF upgrade, 5-hop SSRF-guarded URL/PDF parsing, and local `.pdf` upload up to `15 MB`), two verification layers (**`verifier.py`** quantitative check + ALCE-style **`claim_check.py`**), permutation-debiased Blind Judge, and pluggable AI providers (**DSH Gemini Bridge**, **Gemini Official API**, and **OpenAI-compatible** endpoints).
 
 ---
 
 ## Key Features
 
-### 1. Adaptive Multi-Agent Research Lab (`/`)
-- **1 → N AI Perspectives in One Room:** Automatically adapts UI density from 1-on-1 focused research to multi-agent councils (toggleable `Thẻ gọn` vs `Mở tất cả` cards, `#tag` group switches, `@role` / `@#tag` mentions, and batch progress strips).
-- **Stateless Ephemeral Isolation & Cross-Account Judge (`X-DSH-Ephemeral` + `X-Exclude-Lanes`):** Every turn sends `X-DSH-Ephemeral: 1` so Bridge workers do not leak chat sessions, models, or handoff ledgers across perspectives/rooms, while Blind Judge automatically sends `X-Exclude-Lanes` to prefer an independent Google account that did not participate in the debate.
-- **Per-AI Model, Role & Bridge Account Pinning:** Assign each AI its own `@handle`, role prompt, model (`gemini-neon`, `gemini-carbon`, `gemini-4-hydrogen`, or external API models), and optionally pin it to a specific Bridge worker (`acc1`, `acc2`, `acc3`, …) or let Gateway load-balance automatically.
-- **Web-Based Profile Vault Login & Account Creation:** Manage accounts directly in **Settings** (`Đăng nhập 1 lần` → `Xong & Sync`, headless `Sync ngầm` / `Sync tất cả`, `+ Thêm acc` dynamic worker creation, inline friendly naming stored in `data/lane_names.json`, and 1-click role assignment).
+### 1. Adaptive Multi-Agent Research & Chat Lab (`/`)
+- **Dual Modes in One Room — Research (`Nghiên cứu`) vs. Chat (`Trò chuyện`):**
+  - **Research mode:** Runs perspectives in parallel up to `maxConcurrency`, enforces strict `[S#]` vs. `[Suy luận từ S#]` citation rules, performs numeric checks, and feeds Blind Judge synthesis.
+  - **Chat mode:** Runs active perspectives **sequentially (`concurrency = 1`)** so AI #2 responds to AI #1 naturally, uses a lighter conversational prompt without forced `"Conclusion:"` templates, and is **excluded from Blind Judge scoring** (`is_chat_mode_message`).
+- **1 → N AI Perspectives & Refined UX:**
+  - Switch `Compact` (`Thẻ gọn`) ↔ `Expand All` (`Mở tất cả`), toggle individual AIs or `#tag` groups, remove an AI directly via visible `×` buttons with confirmation, use `@` mention autocomplete with full keyboard navigation (`ArrowUp`/`ArrowDown`/`Enter`/`Tab`/`Escape`, IME-safe), create **Lazy Draft rooms** (persisted to disk only upon first message or source), and dismiss **Settings** via `Esc` or backdrop click.
+- **SSE Liveness & Live Preview (No Fixed 180s Cutoff):**
+  - WebChat calls Bridge over SSE (`stream=True`, `X-DSH-Ephemeral: 1`, `X-DSH-Research-Mode: 1`) with ~`2.5s` backend heartbeats and a `90s` zero-byte idle watchdog. Active cards show a pulsing green indicator plus a **live tail preview** (up to `420` chars of current thought draft or reply).
+- **Neon-Default Bridge Policy & Guest Model Fallback (`app/bridge.py`, `app/providers.py`):**
+  - Uses **`gemini-neon`** as the default Bridge model (Hydrogen models removed; legacy `hydrogen` aliases map cleanly to `gemini-neon`). When a Bridge account is in **Guest** mode with no selectable model list, discovery falls back automatically to Gemini Web's default (`gemini-auto`/`unspecified`). External **Gemini API Key** and **OpenAI-compatible** providers (OpenAI, DeepSeek, Groq, Ollama, llama.cpp) are supported side-by-side.
+- **Stateless Isolation & Multi-Run Blind Judge (`X-DSH-Ephemeral` + `X-Exclude-Lanes`):**
+  - Every turn sends `X-DSH-Ephemeral: 1` so Bridge workers do not leak sessions or handoff ledgers across perspectives/rooms.
+  - Blind Judge runs `judgeRuns = 2` passes by default (max `3`) with permuted candidate ordering, sends `X-Exclude-Lanes` to avoid debater accounts, warns on same-family bias (`sameFamilyAsDebaters`), and pairs with **`claim_check.py`** to downgrade unsupported claims lacking verbatim source quotes.
 - **Full-Text Deep Research & Local PDF Upload:**
-  - Queries **arXiv**, **OpenAlex** (with inverted-index abstract reconstruction), and **Wikipedia** in parallel, then automatically upgrades up to 3 open-access candidates to **Full-Text PDF** excerpts (`pypdf`, up to 20 pages / `16,000` characters).
-  - Supports uploading local `.pdf` research papers (`POST /api/research/upload-pdf`, up to **15 MB** / **25 pages**), fetching public URLs with per-hop SSRF validation (up to 5 redirects), or pasting text excerpts manually.
-  - Labels every source honestly with `contentLevel`: **`Toàn văn`** (`full_text`), **`Chỉ Tóm tắt`** (`abstract_only`), or **`Trích đoạn`** (`excerpt`).
-- **Direct Evidence `[S#]` vs. Inference `[Suy luận từ S#]` & Deterministic Verifier (`app/verifier.py`):**
-  - System prompts strictly separate verbatim/factual source claims (`[S#]`) from AI-computed extrapolations (`[Suy luận từ S#]`).
-  - Every response is deterministically audited for hallucinated source IDs, abstract-only citations, and quantitative numeric claims (`%`, decimals, sample sizes `n=...`), surfacing **Kiểm chứng tự động** cards in the chat feed and feeding an objective audit report to Blind Judge.
-- **Rich Academic Markdown & Blind Judge Synthesis:** Full GFM Markdown rendering (tables, headings, blockquotes, code blocks, clickable citation pills), bidirectional anonymization (`Ứng viên A/B/C…`), 3-axis Rubric scoring (`Evidence` / `Logic` / `Rebuttal`), **Living Outline**, and 5-section Markdown report export.
+  - Queries **arXiv**, **OpenAlex**, and **Wikipedia** concurrently, upgrades up to 3 open-access candidates to **Full-Text PDF** (`pypdf`, up to 20 pages / `16,000` chars), accepts local `.pdf` files up to **15 MB / 25 pages**, validates public URLs across 5 redirect hops against SSRF, and tags every source `full_text` / `abstract_only` / `excerpt`.
+- **5-Language Interface + Automatic Reply Language:**
+  - Switch static UI across **Tiếng Việt / English / 中文 / 日本語 / 한국어** (synced across tabs); AIs and Judge automatically respond in the language of your prompt.
 
 ### 2. Independent Visual AI Flow Map (`/flow`)
-- **Zero-Coupling Live Visualization:** Shares zero DOM/state with the Chat surface; subscribes exclusively via Server-Sent Events (`/api/rooms/{id}/events`) to the same append-only `events.jsonl` log.
-- **Stage Graph & Convergence Bus:** Renders execution stages left-to-right (`Input → N AI Council → Judge → Output`), switching smoothly from individual Bezier curves (1–4 AIs) to a vertical **Convergence Bus** (5+ AIs) with upstream/downstream lineage highlighting.
-- **Swimlane Timeline & Step Replay:** Inspect parallel execution across `acc1..accN` on a Gantt timeline, replay events step-by-step, and inspect raw prompts in the right drawer.
+- **Zero-Coupling Live Visualization:** Shares zero React state or DOM with the Chat UI; subscribes exclusively via SSE (`/api/rooms/{id}/events`) backed by `events.jsonl`.
+- **Stage Graph & Convergence Bus:** Renders left-to-right stages (`Input → N AI Council → Judge → Output`), automatically switching to a vertical **Convergence Bus** for 5+ perspectives with causal upstream/downstream highlighting.
+- **Swimlane Timeline & Step Replay:** Inspect parallel vs. sequential execution across `acc1..accN`, replay execution step-by-step, and inspect raw prompts.
 
 ---
 
-## Step-by-Step Web Interface User Guide
+## Limitations & Known Difficulties (Backend & Frontend)
 
-### Step 1 — Connect AI Accounts & Workers (`⚙️ Cài đặt`)
-1. Open `http://127.0.0.1:3000` in your browser.
-2. Click the **Settings (gear icon)** in the top-right bar to configure providers and Bridge accounts:
-   - Under **Nguồn AI đã kết nối → Từng tài khoản Bridge**, click **Đăng nhập 1 lần** on `acc1`, complete Google/Gemini login in the opened browser window, then click **Xong & Sync**.
-   - Click **Thêm acc** to spawn additional `.env.accN` workers (`acc2`, `acc3`, …) for separate Google accounts; on subsequent runs use **Sync ngầm** or **Sync tất cả** (~3–5s headless cookie refresh).
-   - Use **Tên** to give accounts memorable names, **Test** to verify live generation, or **Gán vai** to add that lane directly as a room perspective.
-   - Or click **Thêm AI** to plug in a **Gemini API Key** or **OpenAI-compatible** endpoint (OpenAI, DeepSeek, Groq, Ollama, etc.).
-3. Adjust **maxConcurrency** in Settings to match your healthy worker count when running parallel councils.
+> 📄 Read the full source-verified breakdown with file references and workarounds in **[Limitations & Known Issues](docs/LIMITATIONS_AND_KNOWN_ISSUES.md)**.
 
-### Step 2 — Organize Rooms & AI Council Roles
-1. Toggle the left drawer (top-left button or `[` key) to switch rooms, rename/delete rooms, or create a new room from a preset.
-2. Edit AI perspectives via the roster tab or by clicking chips on the **Phân công AI:** strip above the chat feed:
-   - Customize `@handle`, role prompt, model (`gemini-carbon` for complex coding/deep analysis, `gemini-neon` for deep analytical work, `gemini-4-hydrogen` for fast turns), `#tags`, and optional **pinned Bridge account** (`acc1`, `acc2`, … or auto load-balance).
-   - Choose the **Judge (Trọng tài)** model and optional lane on the right side of the role strip (`Acc: Tự động` automatically avoids lanes used by debaters via `X-Exclude-Lanes` whenever healthy alternatives exist).
+### Backend & Bridge Integration Summary
+- **Repeated context & Gemini Web sidebar clutter (`X-DSH-Ephemeral: 1`):** Because turns do not resume a persistent remote `cid`, WebChat re-sends local room history every turn; long threads compress older unpinned turns into 1-line summaries (`summary1Line`, user prompts capped at `240` chars outside deep dossiers) under `60,000` chars (Deep) / `8,000` chars (Standard), which can lose subtle older phrasing and leave standalone entries in Gemini Web history.
+- **Unofficial Gemini Web cookie fragility:** Without paid API keys, Bridge runs depend on browser cookies and are vulnerable to expiry, Chrome DBSC binding, auth redirects, or mid-stream `1213` cuts. Interactive `Đăng nhập 1 lần` requires running on a real local Desktop session (it fails inside headless sandboxes).
+- **90s zero-byte idle watchdog & non-resumable SSE streams:** Even without the 180s ceiling, `90s` of total upstream silence aborts a turn, and refreshing (`F5`) mid-run drops the SSE stream without server-side re-attachment.
+- **Flat-file JSON storage without multi-tab locking:** `data/rooms/<room_id>/` lacks database locking across concurrent editing tabs, has no user authentication/multi-tenancy, and has no cross-room full-text search.
+- **Retrieval & Judge bounds:** Paywalled papers remain `abstract_only`; local PDF upload rejects scanned image-only PDFs (no OCR); JS-rendered SPAs cannot be scraped; default `judgeRuns = 2` + `claimCheck` triggers 3–4 AI calls per synthesis while truncating source excerpts to `6,000` / `4,000` chars.
 
-### Step 3 — Ingest Sources & Academic Evidence (`]`)
-Toggle the right **Kho nguồn (`Nguồn (N)`)** drawer (`]` key) to monitor `[S1]..[Sk]` evidence. There are 3 ways to populate sources:
-1. **Automated Deep Research:** Type your topic/question and click **Deep Research**. The backend searches arXiv, OpenAlex, and Wikipedia concurrently and upgrades top open-access papers to **Full-Text PDF** excerpts automatically.
-2. **Upload Local `.pdf` Files / Attach URLs or Notes:**
-   - Click **URL / Tài liệu** above the composer box.
-   - Choose **Chọn file PDF (.pdf) trên máy…** (up to **15 MB**, up to **25 pages** extracted via `pypdf`), **or** paste an article/arXiv/PDF URL, **or** paste text excerpts manually, then click **Thêm vào Kho nguồn**.
-3. **Inspect Evidence Depth:** Check the source level pill beside each `[S#]` card: **`Toàn văn`** (full text extracted), **`Chỉ Tóm tắt`** (abstract only), or **`Trích đoạn`** (excerpt).
-
-### Step 4 — Run Perspectives, Debate & Judge Synthesis
-1. Keep **Tài liệu Chuyên sâu** active above the composer for long multi-round research (preserves up to `16,000` chars per research dossier and `60,000` chars conversation context; switch to **Chế độ Súc tích** for short answers).
-2. Run either **1-click end-to-end** or **manual step-by-step**:
-   - **1-Click Pipeline (`Chạy trọn quy trình`):** Automatically executes Deep Research → independent perspectives → cross-debate → Blind Judge synthesis.
-   - **Step-by-Step Control:**
-     - Type a prompt and press `Enter` / **Gửi** (optionally tag `@handle` or `@#tag` with autocomplete to target specific perspectives).
-     - Click **Tự tranh luận vòng tiếp** so active perspectives cross-examine each other's prior-round arguments and numbers.
-     - Click **Trọng tài chốt** to generate the anonymized Rubric, Living Outline, and Executive Summary.
-   - Click **Dừng** on any active progress card to abort in-flight requests immediately.
-
-### Step 5 — Verify Evidence & Explore the Flow Map (`/flow`)
-- **Inline Source Verification:** Click any `[S#]` citation badge to highlight the backing source in the right drawer; distinguish **`[S#]`** (direct factual claim in source) from **`[Suy luận · S#]`** (derived/synthesized reasoning), and check the **Kiểm chứng tự động** box below each AI message (`Số liệu khớp: X/Y`).
-- **Top View Tabs:** Switch between **Phòng chat**, **So sánh** (2–4 perspectives side-by-side with optional **Ẩn danh** blind toggle), **Báo cáo** (5-section report + **Tải Báo cáo (.md)**), and **Kiểm chứng** (raw prompts per turn, Fallback warnings, and **Tải events.jsonl gốc**).
-- **Visual Flow Map (`Flow Map` button → `/flow`):** Observe live stage DAG graphs, inspect per-account Gantt timelines (**Làn thời gian**), or replay execution step-by-step.
+### Frontend / UX Summary
+- **Split persistence:** Rooms persist on server disk (`data/`), whereas UI settings (`maxConcurrency`, `judgeModel`, `judgeRuns`, `claimCheck`, `detailMode`), custom presets, theme, and language live in browser `localStorage`.
+- **Two `+` buttons cause confusion:** Top-bar `+ Thêm AI / gán acc` opens **Settings** (providers/accounts), whereas adding room `@roles` lives inside **Left Drawer (`[`) → Perspectives tab**.
+- **Partial dynamic Vietnamese strings:** Live SSE status strings (`formatLivePhaseText`) and the default `Phòng mới · …` title prefix remain Vietnamese even in non-VI locales.
+- **Plain-text tail live preview & sequential Chat blocking:** Active cards preview a rolling plain-text tail (`<= 420` chars) until completion (full Markdown renders at turn end), and Chat mode (`concurrency = 1`) queues AI #2 behind AI #1's latency.
+- **Missing conveniences:** Role removal still uses native `window.confirm`; there is no conversation branching/forking, mid-thread prompt editing, or drag-and-drop PDF upload onto the composer.
 
 ---
 
-## Repository Structure
+## Step-by-Step User Guide
+
+### Step 1 — Connect AI Accounts & Providers (`⚙️ Settings`)
+1. Open `http://127.0.0.1:3000`.
+2. Click **Settings (gear icon)** to inspect DSH Bridge lanes (`acc1..accN`) or click **Add AI** to configure a **Gemini API Key** / **OpenAI-compatible** endpoint.
+3. For Bridge accounts, use **One-Click Login** → complete Google sign-in → click **Done & Sync** (or headless **Background Sync** / **Sync All** afterwards). Guest sessions without selectable models fall back automatically to Gemini Web's default model.
+4. Keep **maxConcurrency** aligned with your healthy worker count for Research mode; press `Esc` or click the backdrop to close Settings.
+
+### Step 2 — Rooms & Perspectives (`[`)
+1. Open the left drawer (`[`) to switch/rename/delete rooms or create a preset draft room (lazy drafts stay off-disk until you send a message or add a source).
+2. Add/toggle `@handles` or `#tags`, remove unused agents via `×`, choose per-role models (`gemini-neon`, `gemini-carbon`, or external API models), and pick the **Judge** model/lane on the right of the top bar.
+
+### Step 3 — Sources & PDF Ingestion (`]`)
+Open **Sources (`]`)** to populate `[S1]..[Sk]` via **Deep Research** (arXiv + OpenAlex + Wikipedia + OA full-text PDFs) or **URL / Document** (local `.pdf` up to `15 MB`, public URLs, or text excerpts), and verify **`Full Text`** vs. **`Abstract Only`** badges.
+
+### Step 4 — Research vs. Chat & Running Turns
+1. Switch between **Research** (parallel, strict `[S#]` rules, judged) and **Chat** (sequential `concurrency = 1`, natural conversation, excluded from Judge).
+2. Type `@` in the composer and navigate suggestions with arrow keys + `Enter`/`Tab`.
+3. Click **Run Full Pipeline** or run step-by-step (**Send** → **Auto-Debate Next Round** → **Blind Judge Synthesize**), monitoring live preview cards or aborting anytime via **Stop**.
+
+### Step 5 — Verify & Observe (`/flow`)
+- Click any `[S#]` badge to highlight its source, inspect deterministic numeric audit boxes (`Matched numbers: X/Y`) and Claim-Check status in **Report**, or open **Flow Map** (`/flow`) for DAG and Gantt swimlane views.
+
+---
+
+## Repository Structure (`ban-main/webchat`)
 
 ```text
 research_ai_web/
-├── app/                         # Python FastAPI Backend (:3000) — 10 single-responsibility modules
+├── app/                         # Python FastAPI Backend (:3000) — 11 single-responsibility modules
 │   ├── main.py                  # FastAPI factory, /api/* mounting & dist/ SPA serving
-│   ├── config.py                # Typed Settings loaded from .env
-│   ├── bridge.py                # Stateless BridgeClient (X-DSH-Ephemeral: 1), retry/backoff & JSON repair
-│   ├── providers.py             # ProviderStore (Bridge / Gemini API / OpenAI-compat) & LaneNameStore
-│   ├── research.py              # Concurrent arXiv/OpenAlex/Wikipedia search, OA PDF full-text upgrade & SSRF shield
+│   ├── config.py                # Typed Settings loaded from .env (DEFAULT_MODEL=gemini-neon)
+│   ├── bridge.py                # BridgeClient SSE Liveness (X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1), Neon normalization, retry & JSON repair
+│   ├── providers.py             # ProviderStore (Bridge / Gemini API / OpenAI-compat), Guest fallback & LaneNameStore
+│   ├── research.py              # Concurrent arXiv/OpenAlex/Wikipedia search, OA full-text PDF upgrade & 5-hop SSRF shield
 │   ├── verifier.py              # Pure-Python verifier for [S#] vs [Suy luận từ S#] and quantitative numeric claims
-│   ├── prompts.py               # Multi-round history compression (60,000-char deep budget) & citation rules
-│   ├── judge.py                 # Blind Judge alias masking, Rubric synthesis & cross-account X-Exclude-Lanes routing
-│   ├── routes.py                # Thin REST/SSE router (/api/*, /api/research/upload-pdf) + compat re-exports
+│   ├── claim_check.py           # ALCE-style claim verification with deterministic verbatim quote guard
+│   ├── prompts.py               # Context budget compaction (60,000-char deep budget) & Research vs Chat prompt compilation
+│   ├── judge.py                 # Multi-run Blind Judge alias masking, 3-axis Rubric, X-Exclude-Lanes & same-family bias check
+│   ├── routes.py                # Thin REST/SSE router (/api/*, /api/research/upload-pdf, 2.5s liveness heartbeats)
 │   └── storage.py               # Atomic disk storage (meta.json, sources.json, events.jsonl) & SSE pub/sub
 ├── src/                         # React 19 + TypeScript + Tailwind v4 Frontend
 │   ├── App.tsx                  # Dual-surface router (/ and /flow) + cross-tab theme sync
 │   ├── lab/                     # Research Lab UI (ResearchLabApp, GroupFeed, MarkdownText, Composer, Drawers, SecondaryViews)
 │   ├── flow/                    # Independent Flow Map UI (FlowMapApp, FlowCanvasSvg, SwimlaneView)
-│   ├── utils/                   # API client, theme/export utilities, lane formatting
-│   ├── presets.ts               # Starter 1-AI and 2-AI room templates
+│   ├── utils/                   # api.ts (90s SSE watchdog), citations.ts, i18n.tsx, localesCjk.ts, researchLabels.ts, themeAndExport.ts
+│   ├── presets.ts               # Starter 1-AI and 2-AI room templates (default gemini-neon)
 │   └── types.ts                 # Shared TypeScript interfaces
-├── tests/
-│   └── test_backend.py          # 27 integration & unit tests (pytest)
+├── tests/                       # 5 Python pytest suites (74 tests)
+│   ├── test_backend.py          # 30 tests: Bridge, SSE Liveness, Profile Vault, PDF/SSRF, Judge & Storage
+│   ├── test_chat_mode.py        # 8 tests: Sequential Chat mode & Judge exclusion
+│   ├── test_model_alias.py      # 2 tests: Neon canonical normalization & clean non-fallback reporting
+│   ├── test_multilingual_regression.py  # 18 tests: VI/ZH/JA/KO verifier & structured warnings regression
+│   └── test_research_rigor.py   # 16 tests: Citation groups, rounding tolerance, claim-check, Judge permutation & model family
+├── tests_fe/
+│   └── citations.test.mts       # 2 frontend citation tokenizer unit tests (node --test)
 ├── docs/
 │   ├── ARCHITECTURE.md / .ko.md / .vi.md
-│   └── ALGORITHMS_AND_RESEARCH.md / .ko.md / .vi.md
-├── public/assets/aistudio/      # Original UI/UX & Flow Map specification PDFs
+│   ├── ALGORITHMS_AND_RESEARCH.md / .ko.md / .vi.md
+│   └── LIMITATIONS_AND_KNOWN_ISSUES.md / .ko.md / .vi.md
 ├── requirements.txt             # Python dependencies (including pypdf)
 ├── package.json                 # React + Vite + TypeScript dependencies
-├── .env.example                 # Environment template
-├── README.md                    # English overview (this file)
-├── README.ko.md                 # Korean overview (한국어)
-└── README.vi.md                 # Vietnamese overview (Tiếng Việt)
+├── .env.example                 # Environment template (DEFAULT_MODEL=gemini-neon)
+├── README.md / README.ko.md / README.vi.md
 ```
 
 ---
@@ -117,10 +129,8 @@ research_ai_web/
 
 ### Prerequisites
 - **Python 3.12+**
-- **Node.js 22+** (Vite 8 requires Node 22+ to build the React frontend)
-- **AI Backend (either or both):**
-  - Companion multi-account **DSH Gemini Bridge** ([Khai-1711/dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)) running on `http://127.0.0.1:10000`, **and/or**
-  - Any **Gemini API Key** or **OpenAI-compatible endpoint** added in **Settings**.
+- **Node.js 22+** (required by Vite 8)
+- **AI Backend (either or both):** Local **DSH Gemini Bridge** ([Khai-1711/dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)) on `http://127.0.0.1:10000`, **and/or** any **Gemini API Key** / **OpenAI-compatible** endpoint added in **Settings**.
 
 ### 1. Install Dependencies & Build Frontend (inside `webchat/`)
 ```bash
@@ -140,36 +150,22 @@ npm run build
 cp .env.example .env
 python -m app.main
 ```
-*(If using the parent workspace orchestrator `start.py` alongside `bridge/`, run `python start.py` to launch Gateway, `acc1..N`, and WebChat together.)*
-
 Open in your browser:
 - **Research Lab:** `http://127.0.0.1:3000`
 - **Visual AI Flow Map:** `http://127.0.0.1:3000/flow`
 
-### 3. Run Automated Tests & Typecheck
+### 3. Run Automated Tests & Build Verification
 ```bash
-pytest -v
+pytest tests/ -q
+node --test tests_fe/citations.test.mts
 npx tsc --noEmit
+npm run build
 ```
 
 ---
 
-## Security & Privacy
+## Verified Test Coverage
 
-- **Local-First Secret Isolation:** Runtime room histories (`data/rooms/`), user API keys (`data/providers.json`), custom account names (`data/lane_names.json`), and `.env` files are excluded via `.gitignore`. API keys are masked (`AIza...9x2Q`) in every API response.
-- **Stateless Bridge Isolation (`X-DSH-Ephemeral: 1`):** Research requests instruct Bridge workers never to read or mutate persistent chat sessions, model defaults, transcripts, or coding handoff ledgers.
-- **Multi-Hop SSRF Defense (`app/research.py`):** Rejects non-HTTP(S) schemes, private/loopback/link-local IPs, and `.local`/`.internal` hostnames before DNS resolution and on every HTTP `Location` redirect hop (up to 5 hops).
-- **Safe Local PDF Ingestion:** `/api/research/upload-pdf` enforces a strict **15 MB** cap and `%PDF-` signature validation, returning clean `400`/`413` errors on invalid or image-only PDFs.
-- **Loopback-Only Pinned Routing:** Direct worker URLs resolved via `/v1/lanes` enforce loopback hosts (`127.0.0.1` / `localhost` / `::1`) and fail closed (`HTTP 502`) when a pinned account is disabled or unreachable.
-
----
-
-## Verified Test Coverage (`tests/test_backend.py`)
-
-`pytest -v` — **27/27 passed**:
-- **Bridge, Routing & Ephemeral Isolation:** stateless prompt compilation, gateway worker/guest status, single-user turns + `429` retry, custom lane naming + fail-closed pinned routing, `X-DSH-Ephemeral: 1` + `X-Exclude-Lanes`.
-- **Profile Vault Proxying:** merging vault health + duplicate-account detection, origin/payload forwarding on login/sync endpoints, fail-closed `502` propagation.
-- **Deep Context & Multi-Round History:** Round 0 history omission, Round 1 full peer context, `60,000`-char deep history preservation & older-turn compression, research dossier preservation.
-- **Blind Judge & Resilient JSON:** fenced/malformed JSON recovery, source excerpts + verification report injection, fallback score flagging, bidirectional anonymization/unmasking.
-- **Academic Search, PDF Ingestion, SSRF & Verifier:** loopback/private IP blocking, multi-hop redirect SSRF blocking, academic query normalization, open-access arXiv full-text PDF upgrade, local PDF upload extraction + invalid-byte rejection, deterministic fabricated-number and inference detection (`verifier.py`).
-- **Storage & Providers:** room CRUD + append-only `events.jsonl`, secret masking + live model discovery, clean empty-room initialization.
+- **`pytest tests/ -q` — 74/74 passed** across `test_backend.py` (30), `test_chat_mode.py` (8), `test_model_alias.py` (2), `test_multilingual_regression.py` (18), and `test_research_rigor.py` (16).
+- **`node --test tests_fe/citations.test.mts` — 2/2 passed** (citation range expansion & multilingual inline tokenization).
+- **`npx tsc --noEmit` & `npm run build`** — zero TypeScript errors and clean Vite production bundle.

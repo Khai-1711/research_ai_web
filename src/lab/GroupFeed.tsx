@@ -14,8 +14,9 @@ import {
   Search,
   Square,
   Users,
+  X,
 } from 'lucide-react';
-import type { ChatMessage, LaneInfo, Perspective, Room } from '../types.ts';
+import type { ChatMessage, LaneInfo, LiveTurnPhase, Perspective, Room } from '../types.ts';
 import { formatLaneDisplay, getPerspectiveColorVar } from '../utils/themeAndExport.ts';
 import { MarkdownText } from './MarkdownText.tsx';
 import {
@@ -32,9 +33,37 @@ export interface ActiveLaneJob {
   handle: string;
   colorIndex: number;
   laneId: string;
+  modelLabel?: string;
+  phase?: LiveTurnPhase;
+  thoughtChars?: number;
+  replyChars?: number;
+  thoughtPreview?: string;
+  replyPreview?: string;
+  lastHeartbeatMs?: number;
   startedAtMs: number;
   status: 'queued' | 'running' | 'done' | 'error';
   roundLabel: string;
+}
+
+function formatLivePhaseText(
+  job: ActiveLaneJob,
+  t: (key: any, vars?: Record<string, string | number>) => string
+): string {
+  if (job.status === 'queued') {
+    return t('statusQueuedDesc');
+  }
+  switch (job.phase) {
+    case 'queued_lock':
+      return 'Đang chờ luồng Bridge nhả khóa phiên…';
+    case 'waiting_gemini':
+      return 'Đã gửi hồ sơ · đang chờ Google Gemini khởi tạo suy luận…';
+    case 'thinking':
+      return `Đang suy luận sâu${job.thoughtChars ? ` (~${job.thoughtChars.toLocaleString()} ký tự nháp)` : ''} · vẫn đang giữ kết nối…`;
+    case 'generating':
+      return `Đang viết phân tích${job.replyChars ? ` (đã nhận ${job.replyChars.toLocaleString()} ký tự)` : ''}…`;
+    default:
+      return t('statusAnalyzing', { label: job.roundLabel });
+  }
 }
 
 interface GroupFeedProps {
@@ -46,6 +75,8 @@ interface GroupFeedProps {
   onStopRunning: () => void;
   onCitationClick: (sourceId: string) => void;
   onTogglePerspective: (perspectiveId: string) => void;
+  onRemovePerspective?: (perspectiveId: string) => void;
+  canRemovePerspective?: boolean;
   onOpenRoster: () => void;
   onPinToReport: (messageId: string) => void;
   onAskRoleDirectly: (handle: string) => void;
@@ -62,6 +93,8 @@ export function GroupFeed({
   onStopRunning,
   onCitationClick,
   onTogglePerspective,
+  onRemovePerspective,
+  canRemovePerspective = false,
   onOpenRoster,
   onPinToReport,
   onAskRoleDirectly,
@@ -219,24 +252,41 @@ export function GroupFeed({
               <div className="flex flex-wrap items-center gap-2">
                 {room.perspectives.map((p: Perspective) => {
                   const color = getPerspectiveColorVar(p.colorIndex);
+                  const dispHandle = localizeHandle(p.handle, lang);
+                  const showRemove = canRemovePerspective && !!onRemovePerspective;
                   return (
-                    <button
+                    <span
                       key={p.id}
-                      type="button"
-                      onClick={() => onTogglePerspective(p.id)}
-                      title={p.enabled ? t('toggleOffTitle') : t('toggleOnTitle')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-all whitespace-nowrap cursor-pointer ${
+                      className={`inline-flex items-center rounded-lg border text-xs font-medium transition-all whitespace-nowrap ${
                         p.enabled
                           ? 'bg-[var(--surface)] border-[var(--border-strong)] text-[var(--ink)]'
                           : 'bg-transparent border-dashed border-[var(--border)] text-[var(--ink-muted)] opacity-65'
                       }`}
                     >
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: p.enabled ? color : 'var(--ink-muted)' }}
-                      />
-                      <span>@{localizeHandle(p.handle, lang)}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => onTogglePerspective(p.id)}
+                        title={p.enabled ? t('toggleOffTitle') : t('toggleOnTitle')}
+                        className={`inline-flex items-center gap-1.5 pl-2.5 ${showRemove ? 'pr-1' : 'pr-2.5'} py-1 cursor-pointer`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: p.enabled ? color : 'var(--ink-muted)' }}
+                        />
+                        <span>@{dispHandle}</span>
+                      </button>
+                      {showRemove && (
+                        <button
+                          type="button"
+                          onClick={() => onRemovePerspective(p.id)}
+                          title={t('deleteRoleTitle')}
+                          aria-label={`${t('deleteRoleTitle')} @${dispHandle}`}
+                          className="mr-1 p-0.5 rounded-full text-[var(--ink-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
                   );
                 })}
                 <button
@@ -493,7 +543,7 @@ export function GroupFeed({
                             ·
                           </span>
                           <span className="font-mono-num text-[var(--ink-muted)]">
-                            {msg.modelLabel || 'gemini-4-hydrogen'}
+                            {msg.modelLabel || 'gemini-neon'}
                           </span>
                           {msg.laneId && (
                             <>
@@ -695,13 +745,31 @@ export function GroupFeed({
                     job.status === 'running'
                       ? Math.max(0.1, (nowMs - job.startedAtMs) / 1000).toFixed(1)
                       : '…';
+                  const heartbeatAgeSec =
+                    job.lastHeartbeatMs != null
+                      ? Math.max(0, Math.round((nowMs - job.lastHeartbeatMs) / 1000))
+                      : null;
+                  const liveSnippet =
+                    job.status === 'running'
+                      ? (job.replyPreview || job.thoughtPreview || '').trim()
+                      : '';
                   return (
                     <div
                       key={job.perspectiveId}
-                      className="rounded-xl border border-dashed border-[var(--accent)] bg-[var(--surface)] px-5 py-3.5 flex items-center justify-between gap-3"
+                      className="rounded-xl border border-dashed border-[var(--accent)] bg-[var(--surface)] px-5 py-3.5 flex items-start justify-between gap-3"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {job.status === 'running' && (
+                            <span
+                              title={
+                                heartbeatAgeSec !== null
+                                  ? `Kết nối sống · nhịp cuối cách đây ${heartbeatAgeSec}s`
+                                  : 'Đang giữ kết nối nghiên cứu'
+                              }
+                              className="w-2 h-2 rounded-full bg-[var(--ok)] animate-pulse inline-block shrink-0"
+                            />
+                          )}
                           <span
                             className="font-semibold"
                             style={{ color: getPerspectiveColorVar(job.colorIndex) }}
@@ -721,12 +789,25 @@ export function GroupFeed({
                           <span className="font-mono-num text-[var(--ink-muted)]">
                             {formatLaneDisplay(job.laneId, laneDetails, lang)}
                           </span>
+                          {job.modelLabel && (
+                            <>
+                              <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                                ·
+                              </span>
+                              <span className="font-mono-num px-1.5 py-0.5 rounded bg-[var(--bg-subtle)] text-[var(--ink-secondary)] text-[10.5px]">
+                                {job.modelLabel}
+                              </span>
+                            </>
+                          )}
                         </div>
                         <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                          {job.status === 'running'
-                            ? t('statusAnalyzing', { label: job.roundLabel })
-                            : t('statusQueuedDesc')}
+                          {formatLivePhaseText(job, t)}
                         </p>
+                        {liveSnippet && (
+                          <div className="mt-2 p-2.5 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border)] text-[12px] text-[var(--ink-secondary)] whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
+                            {liveSnippet}
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"

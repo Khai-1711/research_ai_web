@@ -2,9 +2,9 @@
 
 > 🌐 **Language:** **English** | [한국어](ARCHITECTURE.ko.md) | [Tiếng Việt](ARCHITECTURE.vi.md)
 >
-> 📚 **Related Docs:** [README](../README.md) · [Algorithms & Research References](ALGORITHMS_AND_RESEARCH.md)
+> 📚 **Related Docs:** [README](../README.md) · [Algorithms & Research References](ALGORITHMS_AND_RESEARCH.md) · [Limitations & Known Issues](LIMITATIONS_AND_KNOWN_ISSUES.md)
 
-This document details the verified end-to-end architecture of **Research AI Web**, spanning the dual-surface React frontend (`src/`), the 10 single-responsibility Python FastAPI modules (`app/`), the companion multi-account **DSH Gemini Bridge** cluster ([dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)), deterministic citation/numeric verification, event-sourced storage (`events.jsonl` + SSE), and security boundaries.
+This document details the verified end-to-end architecture of **Research AI Web**, spanning the dual-surface React frontend (`src/`), the 11 single-responsibility Python FastAPI modules (`app/`), the companion multi-account **DSH Gemini Bridge** cluster ([dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)), two-layer citation/claim verification, SSE Liveness streaming, event-sourced storage (`events.jsonl` + SSE), and security boundaries.
 
 ---
 
@@ -18,15 +18,16 @@ flowchart TB
         EXT["Firefox MV2 Extension (bridge/extension/)<br/>1-Click Cookie Sync + Dynamic Add Account"]
     end
 
-    subgraph WebChat["WebChat Backend — FastAPI (:3000) — app/ (10 Modules)"]
-        ROUTES["routes.py<br/>Thin HTTP Router (/api/*, /api/research/upload-pdf) + SSE /events"]
-        PROMPTS["prompts.py<br/>60,000-Char Deep Context + Strict [S#] vs [Suy luận từ S#] Rules"]
+    subgraph WebChat["WebChat Backend — FastAPI (:3000) — app/ (11 Modules)"]
+        ROUTES["routes.py<br/>HTTP/SSE Router (/api/*, /api/research/upload-pdf, 2.5s heartbeat) + SSE /events"]
+        PROMPTS["prompts.py<br/>60,000-Char Deep Context + [S#] vs [Suy luận từ S#] + Chat mode"]
         VERIFIER["verifier.py<br/>Pure-Python Hallucination & Quantitative Claim Verifier"]
-        JUDGE["judge.py<br/>Bidirectional Blind Judge + X-Exclude-Lanes + Rubric Synthesis"]
+        CLAIM["claim_check.py<br/>ALCE-style Claim Verifier with Verbatim Quote Guard"]
+        JUDGE["judge.py<br/>Multi-Run Blind Judge (judgeRuns) + X-Exclude-Lanes + Rubric Synthesis"]
         STORE["storage.py<br/>Atomic meta.json + sources.json + append-only events.jsonl"]
-        PROV["providers.py<br/>ProviderStore (providers.json) + LaneNameStore (lane_names.json)"]
+        PROV["providers.py<br/>ProviderStore (providers.json) + Guest fallback + LaneNameStore"]
         RES["research.py<br/>arXiv + OpenAlex + Wikipedia + OA Full-Text PDF + Upload PDF + 5-Hop SSRF Guard"]
-        BCLIENT["bridge.py<br/>Stateless (X-DSH-Ephemeral: 1) + X-Exclude-Lanes + Retry + JSON Repair"]
+        BCLIENT["bridge.py<br/>SSE Liveness (X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1) + Neon alias + Retry"]
     end
 
     subgraph Bridge["DSH Gemini Bridge Cluster — dsh-gemini-bridge"]
@@ -46,12 +47,12 @@ flowchart TB
     UI2 <-->|"EventSource (SSE) + GET /api/rooms"| ROUTES
     ROUTES --> PROMPTS
     ROUTES --> VERIFIER
-    ROUTES --> JUDGE --> VERIFIER
+    ROUTES --> JUDGE --> VERIFIER & CLAIM
     ROUTES --> STORE
     ROUTES --> RES --> ACAD
     ROUTES --> PROV
     JUDGE --> PROV
-    PROV -->|"Default Bridge (Auto)"| BCLIENT -->|"POST :10000/v1/chat/completions<br/>X-DSH-Ephemeral: 1 (+ X-Exclude-Lanes)"| GW
+    PROV -->|"Default Bridge (Auto)"| BCLIENT -->|"POST :10000/v1/chat/completions (stream=True)<br/>X-DSH-Ephemeral: 1 · X-DSH-Research-Mode: 1"| GW
     PROV -->|"Pinned acc1..N (Direct)"| BCLIENT -.->|"Lookup /v1/lanes -> Direct :1000X"| W1 & W2 & WN
     PROV -->|"gemini_api / openai_compat"| EXTAPI
     GW --> W1 & W2 & WN
@@ -68,27 +69,27 @@ The frontend is built as a single Vite bundle (`dist/`) served by FastAPI (`app/
 | Aspect | Surface 1: Research Lab (`/`) | Surface 2: Visual AI Flow Map (`/flow`) |
 | :--- | :--- | :--- |
 | **Primary Files** | `src/lab/ResearchLabApp.tsx`, `GroupFeed.tsx`, `MarkdownText.tsx`, `Composer.tsx`, `LeftDrawer.tsx`, `RightDrawer.tsx`, `SettingsDrawer.tsx`, `SecondaryViews.tsx` | `src/flow/FlowMapApp.tsx`, `FlowCanvasSvg.tsx`, `SwimlaneView.tsx` |
-| **Role** | Authoring & reading: ask 1..N AIs, mention `@role`/`@#tag`, upload local PDFs, run Deep Research, Cross-Debate, Blind Judge, Compare, Report, Audit | Pure observation (read-only): visualize live/historical execution graph, convergence bus, per-worker Gantt swimlanes, step replay |
-| **State Synchronization** | Writes room state via `PATCH /api/rooms/{id}` and emits lifecycle events via `POST /api/rooms/{id}/flow-events` | Subscribes exclusively via `EventSource("/api/rooms/{id}/events")` (`snapshot` + `flow` SSE events) |
-| **Browser Storage** | `localStorage` stores **only lightweight UI preferences**: theme (`light`/`dark`), drawer open/closed flags, custom presets, and concurrency/judge settings | Synchronizes theme across tabs via `window.addEventListener("storage")` |
+| **Role** | Authoring & reading: parallel Research or sequential Chat (`concurrency=1`), lazy draft rooms, mention `@role`/`@#tag`, upload local PDFs, Deep Research, Cross-Debate, Blind Judge, Compare, Report, Audit | Pure observation (read-only): visualize live/historical execution graph, convergence bus, per-worker Gantt swimlanes, step replay |
+| **State Synchronization** | Streams SSE Liveness (`90s` idle watchdog + `<= 420`-char live preview) on `/api/ai/perspective` & `/api/ai/synthesize`; writes room state via `PATCH /api/rooms/{id}` and lifecycle events via `POST /api/rooms/{id}/flow-events` | Subscribes exclusively via `EventSource("/api/rooms/{id}/events")` (`snapshot` + `flow` SSE events) |
+| **Browser Storage** | `localStorage` stores UI/runtime preferences: theme (`light`/`dark`), 5-language UI selector, drawer open/closed flags, custom presets, and concurrency/judge settings | Synchronizes theme across tabs via `window.addEventListener("storage")` |
 
 ---
 
-## 3. WebChat Backend Architecture (`app/` — 10 Single-Responsibility Modules)
+## 3. WebChat Backend Architecture (`app/` — 11 Single-Responsibility Modules)
 
-The backend is modularized into 10 decoupled Python modules for maintainability and deterministic unit testing:
+The backend is modularized into 11 decoupled Python modules for maintainability and deterministic unit testing:
 
 1. **`main.py`**: App factory (`create_app`), wires `RoomStorage`, `BridgeClient`, `ProviderStore`, mounts `/assets` from `dist/`, and provides SPA fallback routing (`/` and `/flow`).
-2. **`config.py`**: Typed `Settings` dataclass loaded from `.env` (default `PORT=3000`, `BRIDGE_URL=http://127.0.0.1:10000`, `DEFAULT_MODEL=gemini-4-hydrogen`, `BRIDGE_TIMEOUT_S=250.0`, `BRIDGE_MAX_RETRIES=2`).
+2. **`config.py`**: Typed `Settings` dataclass loaded from `.env` (default `PORT=3000`, `BRIDGE_URL=http://127.0.0.1:10000`, `DEFAULT_MODEL=gemini-neon`, `BRIDGE_TIMEOUT_S=250.0`, `BRIDGE_MAX_RETRIES=2`; `BridgeClient` sets default `idle_timeout_s = 90s`).
 3. **`storage.py` (`RoomStorage`)**:
    - Persists each room under `data/rooms/<room_id>/`: `meta.json` (atomic temp-file + `os.replace`), `sources.json` (verified `[S1]..[Sk]` evidence), and `events.jsonl` (append-only NDJSON with monotonic `seq`).
    - Maintains in-memory `asyncio.Queue` fan-out subscribers per `room_id` to push live SSE frames with 20s `: ping` heartbeats.
    - Creates a single clean empty room (`room-default`) via `ensure_default_room()` when `data/rooms/` is empty.
 4. **`providers.py` (`ProviderStore` & `LaneNameStore`)**:
    - Manages builtin `bridge-local` and user-added `bridge`, `gemini_api`, and `openai_compat` providers in `data/providers.json`; masks all API keys (`AIza...9x2Q`) before returning public responses.
-   - Forwards `exclude_lanes` to `BridgeClient.chat_stateless`; persists custom `acc1..accN` display names in `data/lane_names.json`.
+   - Filters `hydrogen` out of Bridge model discovery, prefers `gemini-neon`, and falls back to Gemini Web's default (`gemini-auto`/`unspecified`) in Guest mode; persists custom `acc1..accN` display names in `data/lane_names.json`.
 5. **`bridge.py` (`BridgeClient`)**:
-   - **Stateless Ephemeral Compilation (`X-DSH-Ephemeral: 1`)**: Merges `system_instruction` + `user_prompt` into a single `role: "user"` message with `X-DSH-Ephemeral: 1` (preventing Bridge workers from mutating persistent sessions, default models, transcripts, or coding handoff ledgers) and optional `X-Exclude-Lanes` (for cross-account Judge routing).
+   - **Stateless SSE Liveness (`stream=True`, `X-DSH-Ephemeral: 1`, `X-DSH-Research-Mode: 1`)**: Merges `system_instruction` + `user_prompt` into a single `role: "user"` message, consumes SSE frames + `: dsh-status` previews (`thought_preview`, `reply_preview`, trailing `<= 420` chars) with a `90s` `idle_timeout_s` instead of a fixed 180s cap, and normalizes legacy aliases to `gemini-neon` (`canonical_bridge_model`).
    - **Two Routing Modes**: Automatic load balancing via Gateway `:10000` (reading `X-Gateway-Lane`, `X-Actual-Model`, `X-Fallback-From`), or direct fail-closed loopback routing for pinned lanes (`pinned_lane_id = "accX"`, returning `HTTP 502` if OFF/unreachable).
    - **Profile Vault Proxy & Fault Tolerance**: Proxies dynamic lane creation (`/v1/lanes/create`) and Profile Vault login/sync (`/login`, `/finish-login`, `/sync`, `/sync-all`); applies exponential backoff respecting `Retry-After` on `{408, 429, 500, 502, 503, 504}` and repairs fenced/malformed JSON via `parse_resilient_json`.
 6. **`research.py`**:
@@ -97,12 +98,14 @@ The backend is modularized into 10 decoupled Python modules for maintainability 
    - Tags every source honestly with `contentLevel` (`full_text` | `abstract_only` | `excerpt`) and `charCount`.
 7. **`prompts.py`**:
    - Enforces context budgets (`MAX_HISTORY_CHARS = 8000` / `MAX_PERSPECTIVE_SOURCE_CHARS = 3000` in standard mode; `MAX_DEEP_HISTORY_CHARS = 60000` / `MAX_PRESERVED_RESEARCH_CHARS = 16000` / `MAX_PERSPECTIVE_SOURCE_CHARS_DEEP = 12000` in deep mode).
-   - Enforces strict separation between `[S#]` direct citations and `[Suy luận từ S#]` model inferences while annotating each source with `[TOÀN VĂN]` or `[CHỈ CÓ TÓM TẮT (ABSTRACT)]`.
+   - Compiles separate **Research** (strict `[S#]` vs. `[Suy luận từ S#]` citation rules) and **Chat** prompts (`is_chat_mode_message`, natural conversational turns excluded from Judge).
 8. **`verifier.py`**:
    - Deterministic pure-Python verification (`verify_perspective_turn`, `format_verification_for_judge`): classifies `validCitations`, `inferredCitations`, `invalidCitations` (hallucinated IDs), `abstractOnlyCited`, and matches quantitative numeric claims (`%`, decimals, sample sizes `n=...`) inside `[S#]` sentences directly against source text.
-9. **`judge.py`**:
-   - Builds bidirectional identity masking (`@handle ↔ Ứng viên A/B/C…`), collects debaters' `used_lanes` to forward `X-Exclude-Lanes`, injects the `verifier.py` audit report alongside up to `MAX_JUDGE_SOURCE_EXCERPT = 6000` chars per source, computes 3-axis Rubric totals, and flags `fallbackScored` if Judge returns incomplete JSON scores.
-10. **`routes.py`**: Thin HTTP router exposing `/api/health`, `/api/lanes/*`, `/api/providers/*`, `/api/models`, `/api/rooms/*`, `/api/research/search`, `/api/research/upload-pdf` (raw `application/pdf` or JSON `contentBase64`), `/api/ai/perspective`, and `/api/ai/synthesize`, while re-exporting helper symbols for backward compatibility.
+9. **`claim_check.py`**:
+   - ALCE-style sentence-level claim verification (`run_claim_check`): samples cited `[S#]` sentences, runs an independent anonymized LLM check (`MAX_SOURCE_CHARS_FOR_CLAIMS = 4000` chars/source), and applies a deterministic verbatim-quote guard before allowing `supported`/`partial`.
+10. **`judge.py`**:
+   - Builds bidirectional identity masking (`@handle ↔ Ứng viên A/B/C…`), runs `DEFAULT_JUDGE_RUNS = 2` (max `3`) permuted passes, filters out Chat-mode turns, forwards `X-Exclude-Lanes`, flags `sameFamilyAsDebaters`, integrates `verifier.py` + `claim_check.py`, and marks `fallbackScored` on incomplete JSON scores.
+11. **`routes.py`**: FastAPI router exposing `/api/health`, `/api/lanes/*`, `/api/providers/*`, `/api/models`, `/api/rooms/*`, `/api/research/search`, `/api/research/upload-pdf`, and `_run_with_optional_sse` on `/api/ai/perspective` and `/api/ai/synthesize` (streaming status + ~`2.5s` liveness heartbeats).
 
 ---
 
@@ -126,24 +129,24 @@ sequenceDiagram
     API->>ST: Append seq N & push SSE
     ST-->>FM: event: flow (renders Stage 0 + enabled/disabled AIs)
 
-    par Up to max_concurrency workers
+    par Up to max_concurrency workers (Chat mode forces concurrency=1)
         U->>API: POST /api/rooms/:id/flow-events (node_started)
-        U->>API: POST /api/ai/perspective (sources + detailMode)
-        API->>BR: POST /v1/chat/completions (X-DSH-Ephemeral: 1)
-        BR-->>API: Response + X-Gateway-Lane / X-Actual-Model
-        API->>VER: verify_perspective_turn(content, sources)
-        API-->>U: content + verification + citedSourceIds + rawPrompt
+        U->>API: POST /api/ai/perspective (Accept: text/event-stream, composerMode)
+        API->>BR: POST /v1/chat/completions (stream=True, X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1)
+        BR-->>U: event: status (: dsh-status + 2.5s heartbeat) -> live preview snippet
+        API->>VER: verify_perspective_turn(content, sources) (Research mode only)
+        API-->>U: event: result (content + verification + citedSourceIds + rawPrompt)
         U->>API: PATCH /api/rooms/:id (persist message, verification & audit)
         U->>API: POST /api/rooms/:id/flow-events (node_completed)
         ST-->>FM: event: flow (updates node card, timing & edge)
     end
 
-    opt Cross-Account Blind Judge Synthesis
-        U->>API: POST /api/ai/synthesize (anonymize=true, judgeModel)
+    opt Multi-Run Blind Judge & Claim-Check Synthesis
+        U->>API: POST /api/ai/synthesize (judgeRuns=2, claimCheck=true)
         API->>VER: format_verification_for_judge(messages, sources)
-        API->>BR: Single-JSON verdict prompt (X-DSH-Ephemeral: 1, X-Exclude-Lanes)
+        API->>BR: Permuted JSON passes + run_claim_check (X-DSH-Ephemeral: 1, X-Exclude-Lanes)
         BR-->>API: JSON verdict (repaired if fenced/malformed)
-        API-->>U: Unmasked rubric + report + verificationSummary + livingOutline
+        API-->>U: Unmasked rubric + report + claimVerification + livingOutline
     end
 ```
 

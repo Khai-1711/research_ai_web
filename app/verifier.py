@@ -382,6 +382,11 @@ def verify_perspective_turn(text: str, sources: list[dict[str, Any]]) -> dict[st
 # ---------------------------------------------------------------------------
 # 4. Thu thập câu khẳng định có trích dẫn để kiểm mức "nguồn có ủng hộ không"
 # ---------------------------------------------------------------------------
+def is_chat_mode_message(msg: Any) -> bool:
+    """True nếu tin nhắn được tạo ở chế độ Trò chuyện (mode == 'chat') — bỏ qua khi đánh giá/kiểm chứng."""
+    return isinstance(msg, dict) and str(msg.get("mode") or "").strip().lower() == "chat"
+
+
 def collect_cited_claims(
     messages: list[dict[str, Any]],
     sources: list[dict[str, Any]],
@@ -396,6 +401,9 @@ def collect_cited_claims(
             continue
         sender_type = str(msg.get("senderType") or ("ai" if msg.get("handle") else "user")).strip()
         if sender_type != "ai" or not msg.get("handle"):
+            continue
+        if is_chat_mode_message(msg):
+            # Tin nhắn chế độ Trò chuyện không thuộc phạm vi kiểm chứng mức câu.
             continue
         handle = str(msg["handle"])
         bucket = per_handle.setdefault(handle, [])

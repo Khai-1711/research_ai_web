@@ -142,7 +142,7 @@ export function SettingsDrawer({
         reachable: true,
         control: 'on',
         authOk: !health?.guestMode,
-        model: health?.defaultModel || 'gemini-4-hydrogen',
+        model: health?.defaultModel || 'gemini-neon',
         accountStatus: 'AVAILABLE',
       }));
 
@@ -154,6 +154,17 @@ export function SettingsDrawer({
     }, 2500);
     return () => window.clearInterval(timer);
   }, [open, hasPendingVaultLogin, onRefreshProvidersAndModels]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !renamingLaneId) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, renamingLaneId, onClose]);
 
   if (!open) return null;
 
@@ -167,18 +178,6 @@ export function SettingsDrawer({
           {
             id: 'gemini-neon',
             label: localizeModelLabel({ id: 'gemini-neon', label: '4 Neon — Phân tích sâu hơn' }, lang),
-            providerId: 'bridge-local',
-            providerName: 'Bridge',
-          },
-          {
-            id: 'gemini-carbon',
-            label: localizeModelLabel({ id: 'gemini-carbon', label: '4 Carbon — Lập trình & Phức tạp' }, lang),
-            providerId: 'bridge-local',
-            providerName: 'Bridge',
-          },
-          {
-            id: 'gemini-4-hydrogen',
-            label: localizeModelLabel({ id: 'gemini-4-hydrogen', label: '4 Hydrogen — Trợ giúp hằng ngày' }, lang),
             providerId: 'bridge-local',
             providerName: 'Bridge',
           },
@@ -474,10 +473,16 @@ export function SettingsDrawer({
   const selectedJudgeKey = `${settings.judgeProviderId || 'bridge-local'}::${settings.judgeModel || 'gemini-neon'}`;
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px]">
+    <div
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 flex justify-end bg-black/35 backdrop-blur-[2px]"
+    >
       <div
         className="w-full max-w-[430px] h-full bg-[var(--surface)] border-l border-[var(--border)] shadow-[var(--shadow-float)] flex flex-col"
         role="dialog"
+        aria-modal="true"
         aria-label={t('settingsAriaLabel')}
       >
         <div className="px-5 py-4 border-b border-[var(--border)] flex items-center justify-between">

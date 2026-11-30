@@ -32,6 +32,7 @@ from app.prompts import (
     build_perspective_prompts,
     extract_summary_1line,
     format_conversation_history,
+    normalize_composer_mode,
 )
 from app.providers import LaneNameStore, ProviderStore
 from app.research import (
@@ -371,7 +372,89 @@ def build_api_router(
         except Exception as exc:
             return JSONResponse(status_code=500, content={"error": str(exc)})
 
-    # 5. Stateless single-perspective AI turn via dsh-gemini-bridge + Verifier
+    async def _run_with_optional_sse(request: Request, runner):
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/event-stream" not in accept:
+            try:
+                status_code, payload = await runner(None)
+            except BridgeCallError as exc:
+                return JSONResponse(status_code=502, content={"error": str(exc)})
+            if status_code != 200:
+                return JSONResponse(status_code=status_code, content=payload)
+            return payload
+
+        async def _sse_stream():
+            queue: asyncio.Queue = asyncio.Queue()
+            done_ev = asyncio.Event()
+            last_status: dict[str, Any] = {"phase": "waiting_gemini"}
+
+            async def _on_status(st: dict[str, Any]) -> None:
+                if isinstance(st, dict):
+                    merged = {**last_status, **st}
+                    if st.get("phase"):
+                        last_status.update(merged)
+                    await queue.put(("status", merged))
+
+            async def _driver() -> None:
+                try:
+                    sc, pl = await runner(_on_status)
+                    await queue.put(("result", (sc, pl)))
+                except BridgeCallError as exc:
+                    await queue.put(("error", (502, {"error": str(exc)})))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    await queue.put(("error", (500, {"error": str(exc)})))
+                finally:
+                    done_ev.set()
+
+            task = asyncio.create_task(_driver())
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        task.cancel()
+                        break
+                    if done_ev.is_set() and queue.empty():
+                        break
+                    try:
+                        kind, payload = await asyncio.wait_for(queue.get(), timeout=2.5)
+                    except asyncio.TimeoutError:
+                        if done_ev.is_set() and queue.empty():
+                            break
+                        hb = {**last_status, "heartbeat": True}
+                        yield f"event: status\ndata: {json.dumps(hb, ensure_ascii=False)}\n\n"
+                        continue
+
+                    if kind == "status":
+                        yield f"event: status\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    elif kind == "result":
+                        sc, pl = payload
+                        if sc == 200:
+                            yield f"event: result\ndata: {json.dumps(pl, ensure_ascii=False)}\n\n"
+                        else:
+                            err_pl = {"status": sc, **(pl if isinstance(pl, dict) else {"error": str(pl)})}
+                            yield f"event: error\ndata: {json.dumps(err_pl, ensure_ascii=False)}\n\n"
+                        break
+                    elif kind == "error":
+                        sc, pl = payload
+                        err_pl = {"status": sc, **(pl if isinstance(pl, dict) else {"error": str(pl)})}
+                        yield f"event: error\ndata: {json.dumps(err_pl, ensure_ascii=False)}\n\n"
+                        break
+            finally:
+                if not task.done():
+                    task.cancel()
+                    try:
+                        await task
+                    except BaseException:
+                        pass
+
+        return StreamingResponse(
+            _sse_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    # 5. Stateless single-perspective AI turn via dsh-gemini-bridge + Verifier + SSE Liveness
     @router.post("/ai/perspective")
     async def run_perspective(request: Request):
         started = time.monotonic()
@@ -384,6 +467,10 @@ def build_api_router(
         peer_messages = list(body.get("peerMessages") or [])
         requested_lane = str(body.get("laneId") or "").strip()
         detail_mode = str(body.get("detailMode") or "").strip()
+        # "research" (mặc định) | "chat" — chế độ Trò chuyện dùng prompt nhẹ, không ép "Kết luận:".
+        composer_mode = normalize_composer_mode(body.get("mode"))
+        if composer_mode == "chat":
+            detail_mode = ""
 
         if not perspective or not prompt:
             return JSONResponse(
@@ -398,12 +485,14 @@ def build_api_router(
             conversation_history=conversation_history,
             peer_messages=peer_messages,
             detail_mode=detail_mode,
+            mode=composer_mode,
         )
 
         pinned_lane_id = (
             str(perspective.get("pinnedLaneId") or body.get("pinnedLaneId") or "").strip() or None
         )
-        try:
+
+        async def _runner(on_status):
             result = await prov_store.complete(
                 default_bridge=bridge,
                 provider_id=perspective.get("providerId"),
@@ -411,53 +500,53 @@ def build_api_router(
                 user_prompt=user_prompt,
                 model=perspective.get("modelLabel"),
                 pinned_lane_id=pinned_lane_id,
+                on_status=on_status,
             )
-        except BridgeCallError as exc:
-            return JSONResponse(status_code=502, content={"error": str(exc)})
-
-        elapsed_sec = round(time.monotonic() - started, 1)
-        valid_ids = {str(s.get("id")) for s in sources if isinstance(s, dict) and s.get("id")}
-        verification = verify_perspective_turn(result.text, sources)
-        return {
-            "content": result.text,
-            "summary1Line": extract_summary_1line(result.text),
-            "citedSourceIds": extract_cited_sources(result.text, valid_ids),
-            "verification": verification,
-            "elapsedSec": elapsed_sec,
-            "modelUsed": result.model_used,
-            "fallbackFrom": result.fallback_from,
-            # KHÔNG thay bằng laneId frontend tự đoán (round-robin): nếu Bridge không báo lane thực tế
-            # thì ghi trung thực "bridge" + laneSource="unreported" trong provenance.
-            "laneId": result.lane_id,
-            "rawPrompt": result.raw_prompt,
-            "provenance": {
-                **result.provenance(),
-                "laneRequestedByClient": requested_lane or None,
-                "perspectiveId": str(perspective.get("id") or ""),
-                "detailMode": detail_mode or None,
-                "round": round_num,
-                "completedAt": utc_now_iso(),
+            elapsed_sec = round(time.monotonic() - started, 1)
+            valid_ids = {str(s.get("id")) for s in sources if isinstance(s, dict) and s.get("id")}
+            verification = verify_perspective_turn(result.text, sources)
+            return 200, {
+                "content": result.text,
+                "summary1Line": extract_summary_1line(result.text),
+                "citedSourceIds": extract_cited_sources(result.text, valid_ids),
+                "verification": verification,
                 "elapsedSec": elapsed_sec,
-            },
-        }
+                "modelUsed": result.model_used,
+                "fallbackFrom": result.fallback_from,
+                # KHÔNG thay bằng laneId frontend tự đoán (round-robin): nếu Bridge không báo lane thực tế
+                # thì ghi trung thực "bridge" + laneSource="unreported" trong provenance.
+                "laneId": result.lane_id,
+                "rawPrompt": result.raw_prompt,
+                "provenance": {
+                    **result.provenance(),
+                    "laneRequestedByClient": requested_lane or None,
+                    "perspectiveId": str(perspective.get("id") or ""),
+                    "detailMode": detail_mode or None,
+                    "mode": composer_mode,
+                    "round": round_num,
+                    "completedAt": utc_now_iso(),
+                    "elapsedSec": elapsed_sec,
+                },
+            }
 
-    # 6. Judge & Synthesizer (Report + Dynamic Rubric + Living Outline + Cross-Account Exclusion)
+        return await _run_with_optional_sse(request, _runner)
+
+    # 6. Judge & Synthesizer (Report + Dynamic Rubric + Living Outline + Cross-Account Exclusion + SSE Liveness)
     @router.post("/ai/synthesize")
     async def run_synthesize(request: Request):
         started = time.monotonic()
         body = await request.json()
-        try:
-            status_code, payload = await synthesize_judge_report(
+
+        async def _runner(on_status):
+            return await synthesize_judge_report(
                 body=body,
                 bridge=bridge,
                 prov_store=prov_store,
                 started_monotonic=started,
                 time_fn=time.monotonic,
+                on_status=on_status,
             )
-        except BridgeCallError as exc:
-            return JSONResponse(status_code=502, content={"error": str(exc)})
-        if status_code != 200:
-            return JSONResponse(status_code=status_code, content=payload)
-        return payload
+
+        return await _run_with_optional_sse(request, _runner)
 
     return router

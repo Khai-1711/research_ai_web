@@ -1,9 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CornerDownLeft,
   FileUp,
+  FlaskConical,
   Link2,
+  MessageCircle,
   Play,
   Rocket,
   Scale,
@@ -11,7 +13,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { Perspective } from '../types.ts';
+import type { ComposerMode, Perspective } from '../types.ts';
 import { getPerspectiveColorVar } from '../utils/themeAndExport.ts';
 import {
   getHandleAliases,
@@ -31,6 +33,9 @@ interface ComposerProps {
   approveResearchPlan: boolean;
   detailMode: 'deep' | 'standard';
   onToggleDetailMode: () => void;
+  /** Chế độ gửi tin: 'research' (mặc định) hoặc 'chat' (Trò chuyện). */
+  composerMode: ComposerMode;
+  onChangeComposerMode: (mode: ComposerMode) => void;
   onSend: (prompt: string, targetPerspectives: Perspective[]) => void;
   onAutoDebate: (rounds: number) => void;
   onRunJudge: () => void;
@@ -94,6 +99,8 @@ export function Composer({
   approveResearchPlan,
   detailMode,
   onToggleDetailMode,
+  composerMode,
+  onChangeComposerMode,
   onSend,
   onAutoDebate,
   onRunJudge,
@@ -110,8 +117,11 @@ export function Composer({
   const [attachBusy, setAttachBusy] = useState(false);
   const [attachError, setAttachError] = useState('');
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [pendingResearchQuery, setPendingResearchQuery] = useState<string | null>(null);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissed, setMentionDismissed] = useState(false);
 
   const { targets, label } = useMemo(() => {
     const resolved = resolveTargetsFromPrompt(value, perspectives, lang);
@@ -130,7 +140,10 @@ export function Composer({
     return resolved;
   }, [value, perspectives, lang, t]);
 
-  const batchEstimate = Math.max(1, Math.ceil(targets.length / Math.max(1, maxConcurrency)));
+  const isChatMode = composerMode === 'chat';
+  // Chế độ Trò chuyện chạy tuần tự từng AI (1 luồng) để AI sau đáp lại được AI trước.
+  const effectiveConcurrency = isChatMode ? 1 : maxConcurrency;
+  const batchEstimate = Math.max(1, Math.ceil(targets.length / Math.max(1, effectiveConcurrency)));
 
   // Autocomplete popover when typing @ or @#
   const mentionQuery = useMemo(() => {
@@ -178,12 +191,24 @@ export function Composer({
     return [...roleItems, ...tagItems].slice(0, 7);
   }, [mentionQuery, perspectives, lang, t]);
 
+  useEffect(() => {
+    setMentionIndex(0);
+    setMentionDismissed(false);
+  }, [mentionQuery]);
+
+  const visibleMentionOptions = mentionDismissed ? [] : mentionOptions;
+  const safeMentionIndex =
+    visibleMentionOptions.length > 0 ? Math.min(mentionIndex, visibleMentionOptions.length - 1) : 0;
+
   const insertMention = (token: string) => {
     const replaced = value.replace(/(?:^|\s)@(#?[^\s]*)$/, (full) => {
       const leadingSpace = full.startsWith(' ') ? ' ' : '';
       return leadingSpace + token;
     });
+    setMentionIndex(0);
+    setMentionDismissed(false);
     onChange(replaced);
+    requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
   const handleSubmit = (e?: React.FormEvent) => {
@@ -332,41 +357,41 @@ export function Composer({
             <Link2 className="w-3 h-3 text-[var(--accent)]" />
             {t('btnAttachUrl')}
           </button>
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={onToggleDetailMode}
-            title={t('btnModeTitle')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer ${
-              detailMode === 'deep'
-                ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'
-                : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
-            }`}
-          >
-            <BookOpen className="w-3 h-3" />
-            {detailMode === 'deep' ? t('btnModeDeep') : t('btnModeStandard')}
-          </button>
         </div>
 
         {/* Autocomplete menu for @vai and @#nhóm */}
-        {mentionOptions.length > 0 && (
-          <div className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-float)] py-1.5 z-30">
+        {visibleMentionOptions.length > 0 && (
+          <div
+            role="listbox"
+            className="absolute bottom-full left-0 mb-2 w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] shadow-[var(--shadow-float)] py-1.5 z-30"
+          >
             <div className="px-3 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
               {t('mentionMenuTitle')}
             </div>
-            {mentionOptions.map((opt) => (
-              <button
-                key={opt.display}
-                type="button"
-                onClick={() => insertMention(opt.insert)}
-                className="w-full text-left px-3 py-1.5 hover:bg-[var(--surface-hover)] flex items-center justify-between gap-2 cursor-pointer"
-              >
-                <span className="text-xs font-semibold" style={{ color: opt.color }}>
-                  {opt.display}
-                </span>
-                <span className="text-[11px] text-[var(--ink-muted)] truncate">{opt.sub}</span>
-              </button>
-            ))}
+            {visibleMentionOptions.map((opt, idx) => {
+              const isActive = idx === safeMentionIndex;
+              return (
+                <button
+                  key={opt.display}
+                  type="button"
+                  role="option"
+                  aria-selected={isActive}
+                  onMouseEnter={() => setMentionIndex(idx)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertMention(opt.insert)}
+                  className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                    isActive
+                      ? 'bg-[var(--surface-hover)] ring-1 ring-inset ring-[var(--accent)]/40'
+                      : 'hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  <span className="text-xs font-semibold" style={{ color: opt.color }}>
+                    {opt.display}
+                  </span>
+                  <span className="text-[11px] text-[var(--ink-muted)] truncate">{opt.sub}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -376,10 +401,37 @@ export function Composer({
           className="rounded-xl border border-[var(--border-strong)] bg-[var(--surface)] focus-within:border-[var(--accent)] transition-colors shadow-[var(--shadow-card)]"
         >
           <textarea
+            ref={textareaRef}
             rows={2}
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (visibleMentionOptions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((prev) => (prev + 1) % visibleMentionOptions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex(
+                    (prev) => (prev - 1 + visibleMentionOptions.length) % visibleMentionOptions.length
+                  );
+                  return;
+                }
+                if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                  e.preventDefault();
+                  const chosen = visibleMentionOptions[safeMentionIndex];
+                  if (chosen) insertMention(chosen.insert);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionDismissed(true);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 handleSubmit();
@@ -390,15 +442,70 @@ export function Composer({
           />
           <div className="px-3.5 pb-2.5 pt-1 flex items-center justify-between gap-3">
             {/* Quiet scope forecast (no garish pill) */}
-            <div className="text-[12px] text-[var(--ink-secondary)] truncate">
+            <div className="min-w-0 flex-1 text-[12px] text-[var(--ink-secondary)] truncate">
               {t('sendTo')}{' '}
               <span className="font-medium text-[var(--ink)]">{label}</span>
               <span aria-hidden="true" className="mx-1.5 text-[var(--ink-muted)]">
                 ·
               </span>
               <span className="font-mono-num text-[var(--ink-muted)]">
-                {t('batchesLabel', { batches: batchEstimate, max: maxConcurrency })}
+                {t('batchesLabel', { batches: batchEstimate, max: effectiveConcurrency })}
               </span>
+            </div>
+
+            {/* Chế độ gửi + độ sâu: đặt cạnh nút Gửi để hàng nút phía trên không bị xuống dòng */}
+            <div className="flex items-center gap-1.5 shrink-0">
+            {/* Chế độ gửi: Nghiên cứu / Trò chuyện (ghi nhớ theo phòng) */}
+            <div
+              role="group"
+              title={t('composerModeTitle')}
+              className="inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
+            >
+              {(
+                [
+                  { mode: 'research' as const, icon: FlaskConical, label: t('composerModeResearch') },
+                  { mode: 'chat' as const, icon: MessageCircle, label: t('composerModeChat') },
+                ]
+              ).map(({ mode, icon: Icon, label: modeLabel }) => {
+                const active = composerMode === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    disabled={isBusy}
+                    aria-pressed={active}
+                    onClick={() => {
+                      if (!active) onChangeComposerMode(mode);
+                    }}
+                    title={t('composerModeTitle')}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    {modeLabel}
+                  </button>
+                );
+              })}
+            </div>
+            {!isChatMode && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={onToggleDetailMode}
+              title={t('btnModeTitle')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer ${
+                detailMode === 'deep'
+                  ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:text-[var(--ink)]'
+              }`}
+            >
+              <BookOpen className="w-3 h-3" />
+              {detailMode === 'deep' ? t('btnModeDeep') : t('btnModeStandard')}
+            </button>
+            )}
             </div>
 
             <button

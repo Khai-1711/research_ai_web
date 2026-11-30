@@ -116,9 +116,9 @@ def test_perspective_uses_single_user_message_reads_gateway_lane_and_retries_429
     )
     assert res.status_code == 200
     assert attempts["n"] == 2  # retried 429 cleanly
-    # Verify single user message (no dropped system role!) and stream=False
+    # Verify single user message (no dropped system role!) and stream=True (SSE liveness)
     sent = captured_payloads[0]
-    assert sent["stream"] is False
+    assert sent["stream"] is True
     assert len(sent["messages"]) == 1
     assert sent["messages"][0]["role"] == "user"
     assert "Đánh giá kiến trúc." in sent["messages"][0]["content"]
@@ -231,9 +231,28 @@ def test_providers_mask_secrets_and_models_discovery(tmp_path: Path):
     models = client.get("/api/models").json()["models"]
     model_ids = [m["id"] for m in models]
     assert "gemini-neon" in model_ids
+    assert "gemini-4-hydrogen" not in model_ids
     assert "deepseek-chat" in model_ids
 
     assert client.delete(f"/api/providers/{prov['id']}").status_code == 200
+
+
+def test_guest_mode_models_discovery_uses_default_model(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "gemini-auto", "display_name": "Default", "description": "Default"}]},
+            )
+        return httpx.Response(404)
+
+    bridge = BridgeClient("http://bridge.test", transport=httpx.MockTransport(handler))
+    cfg = Settings(data_dir=tmp_path / "rooms", dist_dir=tmp_path / "dist")
+    client = TestClient(create_app(cfg, bridge_client=bridge))
+
+    models = client.get("/api/models").json()["models"]
+    model_ids = [m["id"] for m in models]
+    assert model_ids == ["gemini-auto"]
 
 
 def test_empty_storage_creates_single_clean_room_without_examples(tmp_path: Path):
@@ -1319,3 +1338,91 @@ def test_verifier_detects_fabricated_numbers_and_distinguishes_inferences():
     assert summary["totalInvalidCitations"] == 1
     assert summary["totalNumericMatched"] == 2
     assert summary["totalNumericChecked"] == 3
+
+
+def test_bridge_client_chat_stateless_streams_liveness_and_previews(tmp_path: Path):
+    import asyncio
+    captured_requests: list[tuple[dict[str, str], dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            hdrs = {k.lower(): v for k, v in request.headers.items()}
+            payload = json.loads(request.content.decode("utf-8"))
+            captured_requests.append((hdrs, payload))
+            sse_body = (
+                ": keep-alive\n\n"
+                ': dsh-status {"phase":"thinking","model":"gemini-neon","thought_chars":120,"reply_chars":0,"thought_preview":"Đang kiểm tra các nguồn sơ cấp về pháp lý crypto..."}\n\n'
+                'data: {"model":"gemini-neon","dsh_meta":{"actual_model":"gemini-neon"},"choices":[{"delta":{"content":"Kết luận: Cần đăng ký sàn hợp lệ."}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream", "X-Gateway-Lane": "acc1", "X-Actual-Model": "gemini-neon"},
+                content=sse_body.encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    bridge = BridgeClient(
+        "http://bridge.test",
+        default_model="gemini-neon",
+        idle_timeout_s=15.0,
+        transport=httpx.MockTransport(handler),
+    )
+    statuses: list[dict] = []
+
+    async def _run():
+        return await bridge.chat_stateless(
+            system_instruction="Vai trò test",
+            user_prompt="Phân tích",
+            model="gemini-neon",
+            on_status=lambda st: statuses.append(st),
+        )
+
+    res = asyncio.run(_run())
+    assert len(captured_requests) == 1
+    hdrs, body = captured_requests[0]
+    assert hdrs.get("x-dsh-research-mode") == "1"
+    assert hdrs.get("x-dsh-ephemeral") == "1"
+    assert body.get("stream") is True
+    assert res.model_used == "gemini-neon"
+    assert res.lane_id == "acc1"
+    assert "Cần đăng ký sàn hợp lệ." in res.text
+    assert any(st.get("phase") == "thinking" and "nguồn sơ cấp" in str(st.get("thoughtPreview") or "") for st in statuses)
+    assert any(st.get("phase") == "generating" and "Cần đăng ký sàn hợp lệ" in str(st.get("replyPreview") or "") for st in statuses)
+
+
+def test_perspective_sse_endpoint_emits_status_previews_and_result(tmp_path: Path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/chat/completions":
+            sse_body = (
+                ': dsh-status {"phase":"thinking","model":"gemini-neon","thought_chars":90,"reply_chars":0,"thought_preview":"Đang đối chiếu quy định KoFIU..."}\n\n'
+                'data: {"model":"gemini-neon","choices":[{"delta":{"content":"Kết luận: Phải dùng sàn nội địa đã cấp phép."}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/event-stream", "X-Gateway-Lane": "acc2", "X-Actual-Model": "gemini-neon"},
+                content=sse_body.encode("utf-8"),
+            )
+        return httpx.Response(404)
+
+    bridge = BridgeClient("http://bridge.test", default_model="gemini-neon", transport=httpx.MockTransport(handler))
+    cfg = Settings(data_dir=tmp_path / "rooms", dist_dir=tmp_path / "dist", default_model="gemini-neon")
+    client = TestClient(create_app(cfg, bridge_client=bridge))
+
+    res = client.post(
+        "/api/ai/perspective",
+        headers={"Accept": "text/event-stream"},
+        json={
+            "perspective": {"id": "p1", "handle": "Nghiên_cứu", "name": "Nghiên cứu", "rolePrompt": "Đọc kỹ.", "modelLabel": "gemini-neon"},
+            "prompt": "Kiểm tra pháp lý Hàn Quốc",
+            "sources": [],
+            "round": 0,
+        },
+    )
+    assert res.status_code == 200
+    assert "text/event-stream" in res.headers["content-type"]
+    assert "event: status" in res.text
+    assert "Đang đối chiếu quy định KoFIU..." in res.text
+    assert "event: result" in res.text
+    assert "Phải dùng sàn nội địa đã cấp phép." in res.text

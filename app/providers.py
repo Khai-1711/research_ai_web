@@ -99,7 +99,7 @@ class ProviderStore:
     def __init__(self, store_file: Path, default_bridge_url: str, default_model: str) -> None:
         self.store_file = Path(store_file)
         self.default_bridge_url = (default_bridge_url or "http://127.0.0.1:10000").rstrip("/")
-        self.default_model = default_model or "gemini-4-hydrogen"
+        self.default_model = default_model or "gemini-neon"
 
     def _builtin_bridge(self) -> dict[str, Any]:
         return {
@@ -220,7 +220,8 @@ class ProviderStore:
         models: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
 
-        # 1. Hỏi danh sách model thật đang có trên Bridge cục bộ
+        # 1. Hỏi danh sách model thật đang có trên Bridge cục bộ (bỏ Hydrogen; ưu tiên chỉ Neon, nếu không có thì giữ model mặc định như Guest)
+        bridge_models: list[dict[str, Any]] = []
         if default_bridge.base_url:
             try:
                 async with default_bridge._make_client(timeout_s=4.0) as client:
@@ -234,13 +235,13 @@ class ProviderStore:
                             if not isinstance(entry, dict):
                                 continue
                             mid = str(entry.get("id") or "").strip()
-                            if not mid or (self.DEFAULT_BRIDGE_ID, mid) in seen:
+                            if not mid or "hydrogen" in mid.lower() or (self.DEFAULT_BRIDGE_ID, mid) in seen:
                                 continue
                             seen.add((self.DEFAULT_BRIDGE_ID, mid))
                             disp = str(entry.get("display_name") or "").strip()
                             desc = str(entry.get("description") or "").strip()
                             label = f"{desc} — {disp}" if (desc and disp and desc != disp) else (desc or disp or mid)
-                            models.append(
+                            bridge_models.append(
                                 {
                                     "id": mid,
                                     "label": label,
@@ -251,7 +252,12 @@ class ProviderStore:
             except Exception:
                 pass
 
-        if not any(m["providerId"] == self.DEFAULT_BRIDGE_ID for m in models):
+        neon_models = [m for m in bridge_models if "neon" in m["id"].lower()]
+        if neon_models:
+            models.extend(neon_models)
+        elif bridge_models:
+            models.extend(bridge_models)
+        else:
             models.append(
                 {
                     "id": self.default_model,
@@ -288,6 +294,7 @@ class ProviderStore:
         model: str | None = None,
         pinned_lane_id: str | None = None,
         exclude_lanes: list[str] | set[str] | None = None,
+        on_status: Any = None,
     ) -> AdapterResult:
         prov = self.get_raw(provider_id)
         if prov is None:
@@ -304,6 +311,7 @@ class ProviderStore:
             user_prompt=user_prompt,
             pinned_lane_id=pinned_lane_id,
             exclude_lanes=exclude_lanes,
+            on_status=on_status,
         )
         return replace(
             result,
@@ -323,6 +331,7 @@ class ProviderStore:
         user_prompt: str,
         pinned_lane_id: str | None,
         exclude_lanes: list[str] | set[str] | None,
+        on_status: Any = None,
     ) -> AdapterResult:
         if kind == "bridge":
             if prov["id"] == self.DEFAULT_BRIDGE_ID:
@@ -332,12 +341,14 @@ class ProviderStore:
                     model=chosen_model,
                     pinned_lane_id=pinned_lane_id,
                     exclude_lanes=exclude_lanes,
+                    on_status=on_status,
                 )
             custom_bridge = BridgeClient(
                 prov["baseUrl"],
                 api_key=str(prov.get("apiKey") or ""),
                 default_model=chosen_model,
                 timeout_s=default_bridge.timeout_s,
+                idle_timeout_s=default_bridge.idle_timeout_s,
                 max_retries=default_bridge.max_retries,
             )
             return await custom_bridge.chat_stateless(
@@ -346,6 +357,7 @@ class ProviderStore:
                 model=chosen_model,
                 pinned_lane_id=pinned_lane_id,
                 exclude_lanes=exclude_lanes,
+                on_status=on_status,
             )
 
         if kind == "gemini_api":

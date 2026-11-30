@@ -720,7 +720,7 @@ export function AuditView({ room }: AuditViewProps) {
         {/* Summary parameters */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           {[
-            { k: t('auditCallMode'), v: 'Stateless · stream=false' },
+            { k: t('auditCallMode'), v: 'Stateless · SSE Liveness' },
             { k: t('auditLoggedTurns'), v: t('auditTurnsUnit', { count: room.audit.length }) },
             {
               k: t('auditFallbackWarns'),

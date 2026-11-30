@@ -83,6 +83,9 @@ const VI = {
   btnModeDeep: 'Tài liệu Chuyên sâu',
   btnModeStandard: 'Chế độ Súc tích',
   btnModeTitle: 'Chuyển đổi độ sâu câu trả lời: Chuyên sâu hoặc Súc tích',
+  composerModeResearch: 'Nghiên cứu',
+  composerModeChat: 'Trò chuyện',
+  composerModeTitle: 'Chế độ gửi: Nghiên cứu (phân tích có cấu trúc, được Trọng tài chấm) hoặc Trò chuyện (trả lời tự nhiên, ngắn gọn, không tính vào đánh giá)',
   mentionMenuTitle: 'Chọn góc nhìn hoặc cụm nhóm',
   mentionGroupSub: 'Nhóm ({count} góc nhìn)',
   composerPlaceholder: 'Nhắn tiếp cho {count} góc nhìn đang bật, hoặc gõ @tên_AI / @#nhóm để gọi riêng…',
@@ -328,6 +331,7 @@ const VI = {
   roundJudgeTpl: 'Vòng {round} · Tổng hợp Trọng tài',
   roundDeepResearchTpl: 'Vòng {round} · Deep Research ({count} nguồn mới)',
   roundDossierTpl: 'Vòng {round} · Hồ sơ Tài liệu Kho nguồn ({count})',
+  roundChatTpl: 'Vòng {round} · Trò chuyện ({count})',
   httpServerError: 'Lỗi máy chủ (HTTP {status})',
   errLoadRooms: 'Không tải được dữ liệu phòng.',
   errSaveRoom: 'Không lưu được thay đổi phòng.',
@@ -600,6 +604,9 @@ const EN: Record<TranslationKey, string> = {
   btnModeDeep: 'Deep Dossier Mode',
   btnModeStandard: 'Concise Mode',
   btnModeTitle: 'Toggle answer depth: Deep Dossier or Concise',
+  composerModeResearch: 'Research',
+  composerModeChat: 'Chat',
+  composerModeTitle: 'Send mode: Research (structured analysis, scored by the Judge) or Chat (natural, short replies, excluded from evaluation)',
   mentionMenuTitle: 'Select perspective or tag group',
   mentionGroupSub: 'Group ({count} roles)',
   composerPlaceholder: 'Ask {count} active perspectives, or type @handle / @#tag to target…',
@@ -839,6 +846,7 @@ const EN: Record<TranslationKey, string> = {
   roundJudgeTpl: 'Round {round} · Judge Synthesis',
   roundDeepResearchTpl: 'Round {round} · Deep Research ({count} new sources)',
   roundDossierTpl: 'Round {round} · Source Library Dossier ({count})',
+  roundChatTpl: 'Round {round} · Chat ({count})',
   httpServerError: 'Server error (HTTP {status})',
   errLoadRooms: 'Could not load rooms.',
   errSaveRoom: 'Could not save room changes.',
@@ -1630,6 +1638,8 @@ export function formatRoundLabel(
       return translate(lang, 'roundDeepResearchTpl', { round: msg.round, count });
     case 'dossier':
       return translate(lang, 'roundDossierTpl', { round: msg.round, count });
+    case 'chat':
+      return translate(lang, 'roundChatTpl', { round: msg.round, count });
     default:
       return msg.roundLabel;
   }

@@ -201,8 +201,21 @@ def build_perspective_prompts(
     conversation_history: list[dict[str, Any]],
     peer_messages: list[dict[str, Any]],
     detail_mode: str = "",
+    mode: str = "research",
 ) -> tuple[str, str, bool]:
-    """Dựng (system_instruction, user_prompt, use_deep_mode) theo chuẩn toàn vẹn dữ liệu."""
+    """Dựng (system_instruction, user_prompt, use_deep_mode) theo chuẩn toàn vẹn dữ liệu.
+
+    mode="chat" → prompt Trò chuyện nhẹ (xem build_chat_prompts); mọi giá trị khác → chế độ Nghiên cứu (mặc định).
+    """
+    if normalize_composer_mode(mode) == "chat":
+        return build_chat_prompts(
+            perspective=perspective,
+            prompt=prompt,
+            sources=sources,
+            round_num=round_num,
+            conversation_history=conversation_history,
+            peer_messages=peer_messages,
+        )
     use_deep_mode = is_deep_perspective_mode(perspective, detail_mode)
     excerpt_limit = MAX_PERSPECTIVE_SOURCE_CHARS_DEEP if use_deep_mode else MAX_PERSPECTIVE_SOURCE_CHARS
     source_context = format_sources_for_prompt(sources, max_excerpt_chars=excerpt_limit)
@@ -257,3 +270,61 @@ def build_perspective_prompts(
         f"CÂU HỎI CỦA NGƯỜI DÙNG:\n{prompt}"
     )
     return system_instruction, user_prompt, use_deep_mode
+
+
+def normalize_composer_mode(mode: Any) -> str:
+    """Chuẩn hóa chế độ soạn tin: chỉ "chat" là Trò chuyện, còn lại (kể cả rỗng/sai) là "research"."""
+    return "chat" if str(mode or "").strip().lower() == "chat" else "research"
+
+
+def build_chat_prompts(
+    *,
+    perspective: dict[str, Any],
+    prompt: str,
+    sources: list[dict[str, Any]],
+    round_num: int,
+    conversation_history: list[dict[str, Any]],
+    peer_messages: list[dict[str, Any]],
+) -> tuple[str, str, bool]:
+    """Prompt chế độ Trò chuyện: giữ persona + quy tắc ngôn ngữ, trả lời tự nhiên & ngắn như nhóm chat.
+
+    Không bắt buộc dòng "Kết luận:", không ép tiêu đề/bảng; chỉ trích [S#] khi thực sự dùng nguồn đính kèm.
+    Luôn trả về use_deep_mode=False.
+    """
+    history_block = format_conversation_history(conversation_history, max_chars=MAX_HISTORY_CHARS)
+    discussion_context = ""
+    if history_block:
+        discussion_context = (
+            "\n\nLỊCH SỬ TRÒ CHUYỆN TRONG PHÒNG "
+            "(đọc để nối tiếp mạch chuyện; nếu AI khác vừa trả lời trong lượt này, có thể hưởng ứng hoặc đáp lại họ):\n"
+            + history_block
+        )
+    elif peer_messages:
+        lines = "\n".join(f"- @{m.get('handle')}: {m.get('content')}" for m in peer_messages)
+        discussion_context = "\n\nCÁC TIN NHẮN TRƯỚC ĐÓ TRONG PHÒNG:\n" + lines
+
+    source_block = ""
+    if sources:
+        source_block = (
+            "\n\nNGUỒN ĐÍNH KÈM (chỉ dùng khi thực sự liên quan):\n"
+            + format_sources_for_prompt(sources, max_excerpt_chars=MAX_PERSPECTIVE_SOURCE_CHARS)
+        )
+
+    system_instruction = "\n".join(
+        [
+            f"Bạn là @{perspective.get('handle')} ({perspective.get('name')}) "
+            "đang trò chuyện trong một nhóm chat cùng người dùng và các AI khác.",
+            str(perspective.get("rolePrompt") or ""),
+            "QUY TẮC TRÒ CHUYỆN:",
+            "0. NGÔN NGỮ TRẢ LỜI BẮT BUỘC: Luôn trả lời hoàn toàn bằng ĐÚNG NGÔN NGỮ mà người dùng sử dụng trong TIN NHẮN CỦA NGƯỜI DÙNG (nếu người dùng viết tiếng Anh → trả lời tiếng Anh; tiếng Trung/Nhật/Hàn/Việt → trả lời đúng ngôn ngữ đó).",
+            "1. Trả lời tự nhiên, thân thiện và ngắn gọn như đang nhắn tin trong nhóm (thường vài câu). Chỉ viết dài hơn khi người dùng yêu cầu rõ.",
+            '2. KHÔNG cần mở đầu bằng dòng "Kết luận:" và KHÔNG ép dùng tiêu đề, bảng hay cấu trúc báo cáo.',
+            "3. Giữ đúng cá tính/vai trò của bạn; có thể hưởng ứng, hỏi lại hoặc đáp lời AI khác nếu phù hợp.",
+            "4. Chỉ gắn mã [S#] khi thực sự dùng thông tin từ nguồn đính kèm tương ứng; tuyệt đối không bịa mã [S#].",
+        ]
+    )
+    user_prompt = (
+        f"LƯỢT TRÒ CHUYỆN: Vòng {round_num}{source_block}{discussion_context}\n\n"
+        f"TIN NHẮN CỦA NGƯỜI DÙNG:\n{prompt}"
+    )
+    return system_instruction, user_prompt, False

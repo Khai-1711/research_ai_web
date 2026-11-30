@@ -2,7 +2,7 @@
 
 > 🌐 **언어:** [English](ALGORITHMS_AND_RESEARCH.md) | **한국어** | [Tiếng Việt](ALGORITHMS_AND_RESEARCH.vi.md)
 >
-> 📚 **관련 문서:** [README](../README.ko.md) · [시스템 아키텍처](ARCHITECTURE.ko.md)
+> 📚 **관련 문서:** [README](../README.ko.md) · [시스템 아키텍처](ARCHITECTURE.ko.md) · [한계점 및 사용 중 어려움](LIMITATIONS_AND_KNOWN_ISSUES.ko.md)
 
 본 문서는 **Research AI Web** 코드베이스에 실제로 구현된 모든 핵심 알고리즘(정확한 파일 경로 및 시간 복잡도 포함)과 시스템 설계에 근거가 된 학술 논문·기술 표준·UI/UX 벤치마크를 정리합니다.
 
@@ -11,11 +11,12 @@
 ## 제1부: 실제 구현된 핵심 알고리즘
 
 ### 1.1. 멀티 에이전트 토론, 심층 컨텍스트 예산 및 무상태 격리
-- **제한된 비동기 워커 풀 (`src/lab/ResearchLabApp.tsx:runPerspectivesBatch`)**
-  - 공유 관점 큐에서 작업을 꺼내는 `min(maxConcurrency, targets.length)`개의 비동기 워커를 실행하고 `AbortController`를 연결해 **Dừng** 클릭 시 진행 중인 HTTP 요청을 즉시 취소하며 `run_aborted` 이벤트를 기록합니다.
+- **제한된 비동기 워커 풀 & 순차 채팅 모드 (`src/lab/ResearchLabApp.tsx:runPerspectivesBatch`, `app/prompts.py`)**
+  - **연구** 모드에서는 공유 관점 큐에서 작업을 꺼내는 `min(maxConcurrency, targets.length)`개의 비동기 워커를 실행하고 `AbortController`를 연결해 **Dừng** 클릭 시 진행 중인 HTTP/SSE 요청을 즉시 취소하며 `run_aborted` 이벤트를 기록합니다. **채팅** 모드에서는 AI #2가 AI #1의 응답을 이어받도록 `concurrency = 1`을 강제하고 가벼운 대화 프롬프트(`is_chat_mode_message`)를 사용하며 심판 대상에서 제외합니다.
   - **라운드별 가시성 제어 & 심층 컨텍스트 (`app/prompts.py:format_conversation_history`, `build_perspective_prompts`)**: Round 0은 독립 응답(`peerMessages = undefined`), 교차 반박 라운드는 이전 라운드 발화를 명시 전달합니다. **Chuyên sâu** 모드(`detailMode="deep"`)에서는 이력 예산을 `MAX_DEEP_HISTORY_CHARS = 60000`으로 확대하고 연구 문서를 턴당 최대 `MAX_PRESERVED_RESEARCH_CHARS = 16000`자, 출처를 최대 `12000`자까지 보존합니다.
-- **무상태 격리 프롬프트 컴파일 (`app/bridge.py:compile_stateless_user_prompt`, `chat_stateless`)**
-  - 시스템 지시, 엄격한 인용 규칙, 출처 `[S1]..[Sk]`, 동료 발언 및 질문을 단일 `role: "user"` 페이로드에 병합하고 `X-DSH-Ephemeral: 1` 헤더를 전송해 Gemini Web의 `role: "system"` 무시 및 Bridge 워커 세션 오염을 동시에 방지합니다.
+- **무상태 격리 프롬프트 컴파일 & SSE Liveness (`app/bridge.py:compile_stateless_user_prompt`, `chat_stateless`, `app/routes.py:_run_with_optional_sse`, `src/utils/api.ts:postSseWithLiveness`)**
+  - 시스템 지시, 엄격한 인용 규칙, 출처 `[S1]..[Sk]`, 동료 발언 및 질문을 단일 `role: "user"` 페이로드에 병합하고 `X-DSH-Ephemeral: 1`, `X-DSH-Research-Mode: 1`, `stream=True`를 전송합니다.
+  - 기존 180초 고정 타임아웃 대신 BridgeClient가 SSE 프레임과 `: dsh-status`(`thought_preview`, `reply_preview`, 말미 `<= 420자`)를 `idle_timeout_s = 90s`로 소비하며, `routes.py`는 약 `2.5s` 하트비트를 전송하고 프론트엔드는 `STREAM_IDLE_TIMEOUT_MS = 90_000`을 유지합니다. 구형 `hydrogen` 별칭은 `gemini-neon`으로 정규화됩니다(`canonical_bridge_model`).
 
 ### 1.2. 게이트웨이 라우팅, Ephemeral 분산 및 페일오버
 - **고정 세션(Sticky) vs 공정 Ephemeral 라운드로빈 + `X-Exclude-Lanes` (`bridge/app/gateway_router.py:reserve_lane`)**
@@ -27,10 +28,12 @@
 - **Fail-Closed 고정 레인 해석 (`app/bridge.py:resolve_lane_url`)**
   - `pinnedLaneId`(예: `acc2`) 지정 시 `/v1/lanes`에서 루프백 URL을 검증해 직접 호출하며, 비활성·응답 불가 계정은 우회 없이 즉시 `HTTP 502`를 반환합니다.
 
-### 1.3. 교차 계정 블라인드 심판 및 복원력 있는 JSON 파싱
-- **일대일 익명 별칭 매핑 (`app/judge.py:synthesize_judge_report`, `mask_handles_in_text`, `unmask_handles_in_text`)**
-  - 심판 호출 전 `@핸들 ↔ Ứng viên A/B/C…`(`Candidate A` 변형 포함) 양방향 매핑을 생성하고, 토론에 참여한 `used_lanes`를 `X-Exclude-Lanes`로 자동 전달하며, `verifier.py` 감사 보고서를 프롬프트에 삽입해 3축 루브릭 점수(`total = round((evidence + logic + rebuttal) / 3.0, 1)`)를 산출합니다.
-  - 심판 JSON 점수가 누락된 경우 `fallbackScored = true`(`5.0` 기본값)와 `evaluationWarnings`를 명확히 기록합니다.
+### 1.3. 다회 순열 블라인드 심판, 복원력 있는 JSON 파싱 & ALCE Claim-Check
+- **일대일 익명 별칭 매핑 & 순서 순열 다중 평가 (`app/judge.py:synthesize_judge_report`, `candidate_order_for_run`)**
+  - 심판 호출 전 `@핸들 ↔ Ứng viên A/B/C…`(`Candidate A` 변형 포함) 양방향 매핑을 생성하고, 위치 편향을 노출하기 위해 기본 `DEFAULT_JUDGE_RUNS = 2`회(최대 `3`회) 후보 순서를 순열 배치해 평가합니다. 채팅 모드 메시지는 제외하며 `used_lanes`를 `X-Exclude-Lanes`로 전달하고 동일 모델 계열 편향(`sameFamilyAsDebaters`)을 경고합니다.
+  - `verifier.py` 감사 보고서를 삽입해 3축 루브릭(`total = round((evidence + logic + rebuttal) / 3.0, 1)`)을 산출하며, JSON 점수 누락 시 `fallbackScored = true`(`5.0` 기본값)와 `evaluationWarnings`를 기록합니다.
+- **ALCE 스타일 문장 단위 주장 검증 (`app/claim_check.py:run_claim_check`)**
+  - `[S#]` 인용 문장을 `@핸들`별 균형 추출(수치 문장 우선)하여 익명 LLM 검증(`MAX_SOURCE_CHARS_FOR_CLAIMS = 4000`자/출처)을 수행하고, **결정론적 원문 인용구 게이트**를 통해 인용 문구가 실제 출처 텍스트에 존재할 때만 `supported`/`partial`을 유지합니다(불일치 시 `unclear`로 강등).
 - **문자열 인식 중괄호 균형 JSON 추출 (`app/bridge.py:parse_resilient_json`)**
   - 코드 펜스 제거 후 따옴표·이스케이프 인식 $O(N)$ 상태로 최외곽 `{...}` 블록을 추출하고 `json.loads` 실패 시 `json_repair.repair_json`으로 복구합니다.
 

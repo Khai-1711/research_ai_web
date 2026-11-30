@@ -2,9 +2,9 @@
 
 > 🌐 **Ngôn ngữ:** [English](ARCHITECTURE.md) | [한국어](ARCHITECTURE.ko.md) | **Tiếng Việt**
 >
-> 📚 **Tài liệu liên quan:** [README](../README.vi.md) · [Thuật toán & Bài nghiên cứu tham khảo](ALGORITHMS_AND_RESEARCH.vi.md)
+> 📚 **Tài liệu liên quan:** [README](../README.vi.md) · [Thuật toán & Bài nghiên cứu tham khảo](ALGORITHMS_AND_RESEARCH.vi.md) · [Khuyết điểm & Khó khăn khi Sử dụng](LIMITATIONS_AND_KNOWN_ISSUES.vi.md)
 
-Tài liệu này mô tả chi tiết kiến trúc đầu-cuối đã được kiểm chứng trong mã nguồn của **Research AI Web**, bao gồm giao diện React hai mặt phẳng tách biệt (`src/`), 10 module backend FastAPI đơn nhiệm vụ (`app/`), cụm đa tài khoản **DSH Gemini Bridge** ([dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)), tầng kiểm chứng trích dẫn/số liệu tất định, cơ chế lưu trữ theo dòng sự kiện (`events.jsonl` + SSE) và các ranh giới bảo mật.
+Tài liệu này mô tả chi tiết kiến trúc đầu-cuối đã được kiểm chứng trong mã nguồn của **Research AI Web**, bao gồm giao diện React hai mặt phẳng tách biệt (`src/`), 11 module backend FastAPI đơn nhiệm vụ (`app/`), cụm đa tài khoản **DSH Gemini Bridge** ([dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)), hai tầng kiểm chứng trích dẫn/số liệu và câu khẳng định, truyền phát SSE Liveness theo thời gian thực, cơ chế lưu trữ theo dòng sự kiện (`events.jsonl` + SSE) và các ranh giới bảo mật.
 
 ---
 
@@ -18,15 +18,16 @@ flowchart TB
         EXT["Firefox MV2 Extension (bridge/extension/)<br/>Nạp Cookie 1-click + Tạo thêm acc động"]
     end
 
-    subgraph WebChat["WebChat Backend — FastAPI (:3000) — app/ (10 module)"]
-        ROUTES["routes.py<br/>Router HTTP mỏng (/api/*, /api/research/upload-pdf) + SSE /events"]
-        PROMPTS["prompts.py<br/>Ngữ cảnh 60.000 ký tự + Quy tắc [S#] vs [Suy luận từ S#]"]
+    subgraph WebChat["WebChat Backend — FastAPI (:3000) — app/ (11 module)"]
+        ROUTES["routes.py<br/>Router HTTP/SSE (/api/*, /api/research/upload-pdf, heartbeat 2.5s) + SSE /events"]
+        PROMPTS["prompts.py<br/>Ngữ cảnh 60.000 ký tự + Quy tắc [S#] vs [Suy luận từ S#] + Chat mode"]
         VERIFIER["verifier.py<br/>Kiểm chứng mã bịa & đối chiếu số liệu định lượng thuần Python"]
-        JUDGE["judge.py<br/>Trọng tài ẩn danh 2 chiều + X-Exclude-Lanes + Bảng Rubric"]
+        CLAIM["claim_check.py<br/>Kiểm chứng mức câu ALCE + chốt trích dẫn nguyên văn"]
+        JUDGE["judge.py<br/>Trọng tài ẩn danh đa lượt (judgeRuns) + X-Exclude-Lanes + Bảng Rubric"]
         STORE["storage.py<br/>Ghi nguyên tử meta.json + sources.json + append-only events.jsonl"]
-        PROV["providers.py<br/>ProviderStore (providers.json) + LaneNameStore (lane_names.json)"]
+        PROV["providers.py<br/>ProviderStore (providers.json) + Guest fallback + LaneNameStore"]
         RES["research.py<br/>arXiv + OpenAlex + Wikipedia + OA PDF Toàn văn + Upload PDF + Chống SSRF 5 bước"]
-        BCLIENT["bridge.py<br/>Stateless (X-DSH-Ephemeral: 1) + X-Exclude-Lanes + Retry + Sửa JSON"]
+        BCLIENT["bridge.py<br/>SSE Liveness (X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1) + Neon alias + Retry"]
     end
 
     subgraph Bridge["Cụm DSH Gemini Bridge — dsh-gemini-bridge"]
@@ -46,12 +47,12 @@ flowchart TB
     UI2 <-->|"EventSource (SSE) + GET /api/rooms"| ROUTES
     ROUTES --> PROMPTS
     ROUTES --> VERIFIER
-    ROUTES --> JUDGE --> VERIFIER
+    ROUTES --> JUDGE --> VERIFIER & CLAIM
     ROUTES --> STORE
     ROUTES --> RES --> ACAD
     ROUTES --> PROV
     JUDGE --> PROV
-    PROV -->|"Bridge mặc định (Cân bằng tải)"| BCLIENT -->|"POST :10000/v1/chat/completions<br/>X-DSH-Ephemeral: 1 (+ X-Exclude-Lanes)"| GW
+    PROV -->|"Bridge mặc định (Cân bằng tải)"| BCLIENT -->|"POST :10000/v1/chat/completions (stream=True)<br/>X-DSH-Ephemeral: 1 · X-DSH-Research-Mode: 1"| GW
     PROV -->|"Ghim acc1..N (Gọi thẳng)"| BCLIENT -.->|"Tra /v1/lanes -> Thẳng :1000X"| W1 & W2 & WN
     PROV -->|"gemini_api / openai_compat"| EXTAPI
     GW --> W1 & W2 & WN
@@ -68,27 +69,27 @@ Toàn bộ giao diện được biên dịch thành 1 gói Vite (`dist/`) do Fas
 | Khía cạnh | Giao diện 1: Research Lab (`/`) | Giao diện 2: Visual AI Flow Map (`/flow`) |
 | :--- | :--- | :--- |
 | **File chính** | `src/lab/ResearchLabApp.tsx`, `GroupFeed.tsx`, `MarkdownText.tsx`, `Composer.tsx`, `LeftDrawer.tsx`, `RightDrawer.tsx`, `SettingsDrawer.tsx`, `SecondaryViews.tsx` | `src/flow/FlowMapApp.tsx`, `FlowCanvasSvg.tsx`, `SwimlaneView.tsx` |
-| **Vai trò** | Đọc & thao tác: hỏi 1..N AI, gọi `@vai`/`@#nhóm`, nạp PDF cục bộ/URL, chạy Deep Research, Phản biện chéo, Trọng tài ẩn danh, So sánh, Báo cáo, Kiểm chứng | Chỉ đọc (Read-only): quan sát trực quan đồ thị luồng thực thi, trục hội tụ, làn thời gian theo `acc1..accN`, tua lại từng bước |
-| **Đồng bộ dữ liệu** | Lưu phòng qua `PATCH /api/rooms/{id}` và phát sự kiện vòng đời qua `POST /api/rooms/{id}/flow-events` | Chỉ lắng nghe `EventSource("/api/rooms/{id}/events")` (sự kiện `snapshot` & `flow`) |
-| **Bộ nhớ trình duyệt** | `localStorage` **chỉ lưu tùy chọn nhẹ**: chủ đề Sáng/Tối, trạng thái đóng/mở bảng phụ, Preset và cấu hình luồng/Trọng tài | Đồng bộ chủ đề tức thì giữa các tab qua `window.addEventListener("storage")` |
+| **Vai trò** | Đọc & thao tác: hỏi 1..N AI (chế độ Nghiên cứu song song hoặc Trò chuyện tuần tự `concurrency=1`), tạo phòng draft lười, gọi `@vai`/`@#nhóm`, nạp PDF cục bộ/URL, Deep Research, Phản biện chéo, Trọng tài ẩn danh, So sánh, Báo cáo, Kiểm chứng | Chỉ đọc (Read-only): quan sát trực quan đồ thị luồng thực thi, trục hội tụ, làn thời gian theo `acc1..accN`, tua lại từng bước |
+| **Đồng bộ dữ liệu** | Streaming SSE Liveness (`90s` idle watchdog + xem trước `<= 420` ký tự) từ `/api/ai/perspective` & `/api/ai/synthesize`; lưu phòng qua `PATCH /api/rooms/{id}` và phát sự kiện qua `POST /api/rooms/{id}/flow-events` | Chỉ lắng nghe `EventSource("/api/rooms/{id}/events")` (sự kiện `snapshot` & `flow`) |
+| **Bộ nhớ trình duyệt** | `localStorage` lưu tùy chọn giao diện & vận hành: chủ đề Sáng/Tối, ngôn ngữ 5 thứ tiếng, trạng thái bảng phụ, Preset và cấu hình luồng/Trọng tài | Đồng bộ chủ đề tức thì giữa các tab qua `window.addEventListener("storage")` |
 
 ---
 
-## 3. Kiến trúc Backend WebChat (`app/` — 10 Module Đơn Nhiệm Vụ)
+## 3. Kiến trúc Backend WebChat (`app/` — 11 Module Đơn Nhiệm Vụ)
 
-Backend được tách thành 10 module Python độc lập, dễ kiểm soát và kiểm thử riêng từng tầng:
+Backend được tách thành 11 module Python độc lập, dễ kiểm soát và kiểm thử riêng từng tầng:
 
 1. **`main.py`**: Khởi tạo ứng dụng (`create_app`), nối `RoomStorage`, `BridgeClient`, `ProviderStore`, gắn `/assets` từ `dist/` và trả SPA fallback cho `/` và `/flow`.
-2. **`config.py`**: Dataclass `Settings` nạp từ `.env` (mặc định `PORT=3000`, `BRIDGE_URL=http://127.0.0.1:10000`, `DEFAULT_MODEL=gemini-4-hydrogen`, `BRIDGE_TIMEOUT_S=250.0`, `BRIDGE_MAX_RETRIES=2`).
+2. **`config.py`**: Dataclass `Settings` nạp từ `.env` (mặc định `PORT=3000`, `BRIDGE_URL=http://127.0.0.1:10000`, `DEFAULT_MODEL=gemini-neon`, `BRIDGE_TIMEOUT_S=250.0`, `BRIDGE_MAX_RETRIES=2`; `BridgeClient` tính `idle_timeout_s` mặc định `90s`).
 3. **`storage.py` (`RoomStorage`)**:
    - Lưu từng phòng bền vững trên đĩa tại `data/rooms/<room_id>/`: `meta.json` (ghi nguyên tử qua `os.replace`), `sources.json` (kho nguồn `[S1]..[Sk]`), và `events.jsonl` (NDJSON chỉ ghi nối thêm với `seq` tăng đơn điệu).
    - Duy trì hàng đợi `asyncio.Queue` theo từng `room_id` để đẩy SSE kèm nhịp `: ping` mỗi `20s`.
    - Khi `data/rooms/` trống, `ensure_default_room()` chỉ tạo duy nhất 1 phòng trống sạch (`room-default`).
 4. **`providers.py` (`ProviderStore` & `LaneNameStore`)**:
    - Quản lý nguồn `bridge-local`, `bridge`, `gemini_api`, `openai_compat` trong `data/providers.json`; che toàn bộ API key (`mask_secret`: `AIza...9x2Q`).
-   - Truyền `exclude_lanes` tới `BridgeClient.chat_stateless`; quản lý tên gợi nhớ cho `acc1..accN` tại `data/lane_names.json`.
+   - Lọc bỏ `hydrogen` khi khám phá model Bridge, ưu tiên `gemini-neon` và fallback sang model mặc định Gemini Web (`gemini-auto`/`unspecified`) khi ở chế độ Guest không có danh sách model; quản lý tên gợi nhớ cho `acc1..accN` tại `data/lane_names.json`.
 5. **`bridge.py` (`BridgeClient`)**:
-   - **Gọi phi trạng thái cô lập (`X-DSH-Ephemeral: 1`)**: Gộp `system_instruction` + `user_prompt` vào 1 tin nhắn `role: "user"`, gắn `X-DSH-Ephemeral: 1` (để Bridge không ghi đè phiên chat, model mặc định hay handoff ledger) và `X-Exclude-Lanes` (khi Trọng tài cần tránh các acc vừa tranh luận).
+   - **Gọi SSE Liveness phi trạng thái cô lập (`stream=True`, `X-DSH-Ephemeral: 1`, `X-DSH-Research-Mode: 1`)**: Gộp `system_instruction` + `user_prompt` vào 1 tin nhắn `role: "user"`, đọc từng khung SSE kèm dòng trạng thái `: dsh-status` (`thought_preview`, `reply_preview`, `<= 420` ký tự cuối) với `idle_timeout_s = 90s` thay cho trần cứng 180s; chuẩn hóa alias cũ sang `gemini-neon` (`canonical_bridge_model`).
    - **Hai chế độ định tuyến**: Tự động cân bằng tải qua Gateway `:10000` (đọc `X-Gateway-Lane`, `X-Actual-Model`, `X-Fallback-From`), hoặc **Ghim cứng tài khoản (`pinned_lane_id`)** kiểm tra `_is_loopback_url()` và fail-closed (`HTTP 502`) nếu acc đang TẮT.
    - **Proxy Profile Vault**: Chuyển tiếp các lệnh tạo luồng động (`/v1/lanes/create`), đăng nhập 1 lần (`/{id}/login`, `/{id}/finish-login`) và sync ngầm (`/{id}/sync`, `/sync-all`).
    - **Retry & JSON Repair**: Backoff hàm mũ tôn trọng `Retry-After` cho `{408, 429, 500, 502, 503, 504}`; phân tách và sửa JSON cân bằng ngoặc có `json_repair`.
@@ -98,12 +99,14 @@ Backend được tách thành 10 module Python độc lập, dễ kiểm soát v
    - Gắn nhãn trung thực `contentLevel` (`full_text` | `abstract_only` | `excerpt`) và `charCount`.
 7. **`prompts.py`**:
    - Quản lý ngân sách ngữ cảnh: chế độ Tiêu chuẩn (`MAX_HISTORY_CHARS = 8000`, `MAX_PERSPECTIVE_SOURCE_CHARS = 3000`) và chế độ Chuyên sâu (`MAX_DEEP_HISTORY_CHARS = 60000`, `MAX_PRESERVED_RESEARCH_CHARS = 16000`, `MAX_PERSPECTIVE_SOURCE_CHARS_DEEP = 12000`).
-   - Ép quy tắc trích dẫn tách bạch `[S#]` (trực tiếp từ nguồn) và `[Suy luận từ S#]` (tính toán/suy diễn), đồng thời gắn thẻ `[TOÀN VĂN]` / `[CHỈ CÓ TÓM TẮT (ABSTRACT)]` cho từng nguồn.
+   - Hỗ trợ hai chế độ prompt **Nghiên cứu** (quy tắc `[S#]` vs `[Suy luận từ S#]`, đánh dấu `[TOÀN VĂN]`/`[CHỈ CÓ TÓM TẮT (ABSTRACT)]`) và **Trò chuyện** (`is_chat_mode_message`, văn phong tự nhiên, bị loại khỏi Trọng tài).
 8. **`verifier.py`**:
    - Bộ kiểm chứng tất định thuần Python (`verify_perspective_turn`, `format_verification_for_judge`): phân loại `validCitations`, `inferredCitations`, `invalidCitations` (mã bịa), `abstractOnlyCited`, và đối chiếu các số liệu định lượng (`%`, số thập phân, cỡ mẫu `n=...`) trong câu gắn `[S#]` trực tiếp với văn bản gốc của nguồn được trích.
-9. **`judge.py`**:
-   - Ánh xạ ẩn danh 2 chiều (`@handle ↔ Ứng viên A/B/C…`), thu thập `used_lanes` từ các lượt tranh luận để gửi `X-Exclude-Lanes` sang Bridge, nhúng biên bản đối chiếu từ `verifier.py` vào prompt Trọng tài (giới hạn `MAX_JUDGE_SOURCE_EXCERPT = 6000` ký tự/nguồn), tính Rubric 3 trục và gắn cờ `fallbackScored` nếu Trọng tài không trả đủ điểm JSON.
-10. **`routes.py`**: Router FastAPI mỏng cung cấp `/api/health`, `/api/lanes/*`, `/api/providers/*`, `/api/models`, `/api/rooms/*`, `/api/research/search`, `/api/research/upload-pdf` (nhận nhị phân `application/pdf` hoặc JSON `contentBase64`), `/api/ai/perspective`, `/api/ai/synthesize`, và tái xuất các helper để tương thích ngược.
+9. **`claim_check.py`**:
+   - Kiểm chứng mức câu khẳng định kiểu ALCE (`run_claim_check`): lấy mẫu các câu có `[S#]`, hỏi 1 lượt LLM độc lập (tối đa `MAX_SOURCE_CHARS_FOR_CLAIMS = 4000` ký tự/nguồn) và áp chốt chặn tất định hạ xuống `unclear` nếu câu bằng chứng không xuất hiện nguyên văn trong nguồn.
+10. **`judge.py`**:
+   - Ánh xạ ẩn danh 2 chiều (`@handle ↔ Ứng viên A/B/C…`), chạy mặc định `DEFAULT_JUDGE_RUNS = 2` lượt (tối đa `3`) với thứ tự ứng viên hoán vị, loại bỏ tin nhắn chế độ Trò chuyện, thu thập `used_lanes` gửi `X-Exclude-Lanes`, cảnh báo cùng họ mô hình (`sameFamilyAsDebaters`), gắn `verifier.py` + gọi `claim_check.py`, và đặt cờ `fallbackScored` nếu thiếu điểm JSON.
+11. **`routes.py`**: Router FastAPI cung cấp `/api/health`, `/api/lanes/*`, `/api/providers/*`, `/api/models`, `/api/rooms/*`, `/api/research/search`, `/api/research/upload-pdf`, cùng `_run_with_optional_sse` trên `/api/ai/perspective` và `/api/ai/synthesize` (phát status SSE + nhịp tim ~`2.5s/lần`).
 
 ---
 
@@ -127,24 +130,24 @@ sequenceDiagram
     API->>ST: Ghi nối seq N & đẩy SSE
     ST-->>FM: event: flow (vẽ Chặng 0 + các AI bật/tắt)
 
-    par Tối đa max_concurrency luồng song song
+    par Tối đa max_concurrency luồng song song (Chat mode ép concurrency=1)
         U->>API: POST /api/rooms/:id/flow-events (node_started)
-        U->>API: POST /api/ai/perspective (sources + detailMode)
-        API->>BR: POST /v1/chat/completions (X-DSH-Ephemeral: 1)
-        BR-->>API: Kết quả + X-Gateway-Lane / X-Actual-Model
-        API->>VER: verify_perspective_turn(content, sources)
-        API-->>U: content + verification + citedSourceIds + rawPrompt
+        U->>API: POST /api/ai/perspective (Accept: text/event-stream, composerMode)
+        API->>BR: POST /v1/chat/completions (stream=True, X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1)
+        BR-->>U: event: status (: dsh-status + heartbeat 2.5s) -> khung xem trước trực tiếp
+        API->>VER: verify_perspective_turn(content, sources) (nếu Research mode)
+        API-->>U: event: result (content + verification + citedSourceIds + rawPrompt)
         U->>API: PATCH /api/rooms/:id (lưu tin nhắn, verification & audit)
         U->>API: POST /api/rooms/:id/flow-events (node_completed)
         ST-->>FM: event: flow (cập nhật nút, thời gian & đường nối)
     end
 
-    opt Trọng tài ẩn danh chéo tài khoản (Blind Judge)
-        U->>API: POST /api/ai/synthesize (anonymize=true, judgeModel)
+    opt Trọng tài ẩn danh đa lượt & Claim-Check (Blind Judge)
+        U->>API: POST /api/ai/synthesize (judgeRuns=2, claimCheck=true)
         API->>VER: format_verification_for_judge(messages, sources)
-        API->>BR: Prompt chấm điểm JSON (X-DSH-Ephemeral: 1, X-Exclude-Lanes: acc đã chạy)
+        API->>BR: Chấm điểm hoán vị thứ tự + run_claim_check (X-DSH-Ephemeral: 1, X-Exclude-Lanes)
         BR-->>API: JSON tổng hợp (tự sửa nếu lỗi cú pháp nhẹ)
-        API-->>U: Bảng điểm Rubric + Báo cáo + verificationSummary + Dàn ý sống
+        API-->>U: Bảng điểm Rubric + Báo cáo + claimVerification + livingOutline
     end
 ```
 

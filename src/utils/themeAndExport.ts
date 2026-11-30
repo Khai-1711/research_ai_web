@@ -84,7 +84,15 @@ export function loadPresets(): PerspectivePreset[] {
     const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
     if (!raw) return DEFAULT_PRESETS;
     const parsed = JSON.parse(raw) as PerspectivePreset[];
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_PRESETS;
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_PRESETS;
+    return parsed.map((preset) => ({
+      ...preset,
+      perspectives: (preset.perspectives || []).map((p) =>
+        (!p.providerId || p.providerId === 'bridge-local') && /hydrogen/i.test(p.modelLabel || '')
+          ? { ...p, modelLabel: 'gemini-neon' }
+          : p
+      ),
+    }));
   } catch {
     return DEFAULT_PRESETS;
   }
@@ -120,7 +128,10 @@ export function loadSettings(): AppSettings {
       approveResearchPlan: parsed.approveResearchPlan ?? true,
       anonymizeJudge: parsed.anonymizeJudge ?? true,
       detailMode: parsed.detailMode === 'standard' ? 'standard' : 'deep',
-      judgeModel: parsed.judgeModel || 'gemini-neon',
+      judgeModel:
+        parsed.judgeModel && !/hydrogen/i.test(parsed.judgeModel)
+          ? parsed.judgeModel
+          : 'gemini-neon',
       judgeProviderId: parsed.judgeProviderId || 'bridge-local',
       judgeLaneId: parsed.judgeLaneId || '',
       judgeRuns: Math.max(1, Math.min(3, Number(parsed.judgeRuns ?? 2) || 2)),

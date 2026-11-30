@@ -26,7 +26,7 @@ from app.claim_check import run_claim_check
 from app.prompts import extract_summary_1line, format_content_level_label, format_source_type_tag
 from app.providers import ProviderStore
 from app.storage import utc_now_iso
-from app.verifier import collect_cited_claims, format_verification_for_judge
+from app.verifier import collect_cited_claims, format_verification_for_judge, is_chat_mode_message
 
 MAX_JUDGE_SOURCE_EXCERPT = 6000
 DEFAULT_JUDGE_RUNS = 2
@@ -284,6 +284,7 @@ async def _run_single_judge(
     judge_model: str | None,
     judge_lane_id: str | None,
     exclude_lanes: set[str] | None,
+    on_status: Any = None,
 ) -> dict[str, Any]:
     alias_map, reverse_alias = build_alias_maps(order, anonymize)
     ordered_messages = order_messages_for_judge(messages, order)
@@ -312,6 +313,7 @@ async def _run_single_judge(
             model=judge_model,
             pinned_lane_id=judge_lane_id,
             exclude_lanes=None if judge_lane_id else (exclude_lanes or None),
+            on_status=on_status,
         )
     except BridgeCallError as exc:
         run["error"] = str(exc)
@@ -332,9 +334,11 @@ async def synthesize_judge_report(
     prov_store: ProviderStore,
     started_monotonic: float,
     time_fn,
+    on_status: Any = None,
 ) -> tuple[int, dict[str, Any]]:
     room_title = str(body.get("roomTitle") or "Nghiên cứu").strip()
-    messages = list(body.get("messages") or [])
+    # Tin nhắn chế độ Trò chuyện (mode == "chat") không được Trọng tài chấm/tổng hợp/kiểm chứng.
+    messages = [m for m in (body.get("messages") or []) if not is_chat_mode_message(m)]
     perspectives = list(body.get("perspectives") or [])
     sources = list(body.get("sources") or [])
     anonymize = bool(body.get("anonymize", True))
@@ -382,6 +386,7 @@ async def synthesize_judge_report(
         judge_model=judge_model,
         judge_lane_id=judge_lane_id,
         exclude_lanes=used_lanes,
+        on_status=on_status,
     )
     if judge_lane_id:
         # Luồng ghim xử lý tuần tự 1 lượt/lần: gửi song song chỉ làm lượt sau dính lỗi "Bridge đang bận".

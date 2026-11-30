@@ -30,7 +30,7 @@ export const DEFAULT_PRESETS: PerspectivePreset[] = [
         rolePrompt:
           'Bạn phụ trách nghiên cứu và đề xuất phương án khả thi nhất về kỹ thuật, hiệu năng và bảo trì. Mở đầu bằng "Kết luận: ...".',
         tags: ['Nghiên_cứu'],
-        modelLabel: 'gemini-carbon',
+        modelLabel: 'gemini-neon',
         providerId: 'bridge-local',
         colorIndex: 0,
         enabled: true,

@@ -126,9 +126,7 @@ export function LeftDrawer({
   const effectiveModelOptions = useMemo<ModelOption[]>(() => {
     if (models.length > 0) return models;
     return [
-      { id: 'gemini-4-hydrogen', label: t('model4HydrogenDesc'), providerId: 'bridge-local', providerName: 'Bridge' },
       { id: 'gemini-neon', label: t('model4NeonDesc'), providerId: 'bridge-local', providerName: 'Bridge' },
-      { id: 'gemini-carbon', label: t('model4CarbonDesc'), providerId: 'bridge-local', providerName: 'Bridge' },
     ];
   }, [models, t]);
 
@@ -152,7 +150,7 @@ export function LeftDrawer({
         newRolePrompt.trim() ||
         `Phân tích vấn đề từ góc nhìn chuyên sâu của ${cleanHandle.replace(/_/g, ' ')}. Mở đầu bằng "Kết luận: ...".`,
       tags: [newTag.trim().replace(/^#/, '') || 'Tùy_chỉnh'],
-      modelLabel: modelLabel || 'gemini-4-hydrogen',
+      modelLabel: modelLabel || 'gemini-neon',
       providerId: finalProv,
       pinnedLaneId: finalProv === 'bridge-local' && newPinnedLaneId ? newPinnedLaneId : undefined,
       colorIndex: activeRoom.perspectives.length % 10,

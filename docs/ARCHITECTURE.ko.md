@@ -2,9 +2,9 @@
 
 > 🌐 **언어:** [English](ARCHITECTURE.md) | **한국어** | [Tiếng Việt](ARCHITECTURE.vi.md)
 >
-> 📚 **관련 문서:** [README](../README.ko.md) · [알고리즘 및 참고 연구 논문](ALGORITHMS_AND_RESEARCH.ko.md)
+> 📚 **관련 문서:** [README](../README.ko.md) · [알고리즘 및 참고 연구 논문](ALGORITHMS_AND_RESEARCH.ko.md) · [한계점 및 사용 중 어려움](LIMITATIONS_AND_KNOWN_ISSUES.ko.md)
 
-본 문서는 **Research AI Web**의 실제 검증된 종단 간(End-to-End) 아키텍처를 설명합니다. 이중 인터페이스 React 프론트엔드(`src/`), 단일 책임 원칙을 따르는 10개 Python FastAPI 백엔드 모듈(`app/`), 다중 계정 **DSH Gemini Bridge** 클러스터([dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)), 결정론적 인용·수치 검증기, 이벤트 소싱 저장소(`events.jsonl` + SSE) 및 보안 경계를 다룹니다.
+본 문서는 **Research AI Web**의 실제 검증된 종단 간(End-to-End) 아키텍처를 설명합니다. 이중 인터페이스 React 프론트엔드(`src/`), 단일 책임 원칙을 따르는 11개 Python FastAPI 백엔드 모듈(`app/`), 다중 계정 **DSH Gemini Bridge** 클러스터([dsh-gemini-bridge](https://github.com/Khai-1711/dsh-gemini-bridge)), 2단계 인용·주장 검증기, SSE Liveness 스트리밍, 이벤트 소싱 저장소(`events.jsonl` + SSE) 및 보안 경계를 다룹니다.
 
 ---
 
@@ -18,15 +18,16 @@ flowchart TB
         EXT["Firefox MV2 확장 (bridge/extension/)<br/>원클릭 쿠키 동기화 + 동적 계정 추가"]
     end
 
-    subgraph WebChat["WebChat 백엔드 — FastAPI (:3000) — app/ (10개 모듈)"]
-        ROUTES["routes.py<br/>얇은 HTTP 라우터 (/api/*, /api/research/upload-pdf) + SSE /events"]
-        PROMPTS["prompts.py<br/>60,000자 심층 컨텍스트 + 엄격한 [S#] vs [Suy luận từ S#] 규칙"]
+    subgraph WebChat["WebChat 백엔드 — FastAPI (:3000) — app/ (11개 모듈)"]
+        ROUTES["routes.py<br/>HTTP/SSE 라우터 (/api/*, /api/research/upload-pdf, 2.5s 하트비트) + SSE /events"]
+        PROMPTS["prompts.py<br/>60,000자 심층 컨텍스트 + [S#] vs [Suy luận từ S#] + Chat mode"]
         VERIFIER["verifier.py<br/>순수 Python 허위 인용 및 정량 수치 주장 검증기"]
-        JUDGE["judge.py<br/>양방향 익명화 심판 + X-Exclude-Lanes + 루브릭 산출"]
+        CLAIM["claim_check.py<br/>ALCE 스타일 문장별 근거 인용 검증기"]
+        JUDGE["judge.py<br/>다회 순열 블라인드 심판 (judgeRuns) + X-Exclude-Lanes + 루브릭"]
         STORE["storage.py<br/>원자적 meta.json + sources.json + append-only events.jsonl"]
-        PROV["providers.py<br/>ProviderStore (providers.json) + LaneNameStore (lane_names.json)"]
+        PROV["providers.py<br/>ProviderStore (providers.json) + Guest 폴백 + LaneNameStore"]
         RES["research.py<br/>arXiv + OpenAlex + Wikipedia + OA PDF 전문 + PDF 업로드 + 5단계 SSRF 방어"]
-        BCLIENT["bridge.py<br/>Stateless (X-DSH-Ephemeral: 1) + X-Exclude-Lanes + 재시도 + JSON 복구"]
+        BCLIENT["bridge.py<br/>SSE Liveness (X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1) + Neon 정규화 + 재시도"]
     end
 
     subgraph Bridge["DSH Gemini Bridge 클러스터 — dsh-gemini-bridge"]
@@ -46,12 +47,12 @@ flowchart TB
     UI2 <-->|"EventSource (SSE) + GET /api/rooms"| ROUTES
     ROUTES --> PROMPTS
     ROUTES --> VERIFIER
-    ROUTES --> JUDGE --> VERIFIER
+    ROUTES --> JUDGE --> VERIFIER & CLAIM
     ROUTES --> STORE
     ROUTES --> RES --> ACAD
     ROUTES --> PROV
     JUDGE --> PROV
-    PROV -->|"기본 Bridge (자동 분산)"| BCLIENT -->|"POST :10000/v1/chat/completions<br/>X-DSH-Ephemeral: 1 (+ X-Exclude-Lanes)"| GW
+    PROV -->|"기본 Bridge (자동 분산)"| BCLIENT -->|"POST :10000/v1/chat/completions (stream=True)<br/>X-DSH-Ephemeral: 1 · X-DSH-Research-Mode: 1"| GW
     PROV -->|"고정 acc1..N (직접 호출)"| BCLIENT -.->|"/v1/lanes 조회 -> 직접 :1000X"| W1 & W2 & WN
     PROV -->|"gemini_api / openai_compat"| EXTAPI
     GW --> W1 & W2 & WN
@@ -68,39 +69,41 @@ flowchart TB
 | 구분 | 인터페이스 1: Research Lab (`/`) | 인터페이스 2: Visual AI Flow Map (`/flow`) |
 | :--- | :--- | :--- |
 | **핵심 파일** | `src/lab/ResearchLabApp.tsx`, `GroupFeed.tsx`, `MarkdownText.tsx`, `Composer.tsx`, `LeftDrawer.tsx`, `RightDrawer.tsx`, `SettingsDrawer.tsx`, `SecondaryViews.tsx` | `src/flow/FlowMapApp.tsx`, `FlowCanvasSvg.tsx`, `SwimlaneView.tsx` |
-| **역할** | 작성 및 읽기: 1..N개 AI 질의, `@역할`/`@#태그` 호출, 로컬 PDF 업로드, Deep Research, 교차 토론, 블라인드 심판, 비교, 보고서, 감사 | 순수 관찰(읽기 전용): 실시간/과거 실행 DAG 그래프, 수렴 버스, 워커별 간트 스윔레인, 단계별 리플레이 |
-| **상태 동기화** | `PATCH /api/rooms/{id}`로 방 상태를 저장하고 `POST /api/rooms/{id}/flow-events`로 수명 주기 이벤트 발행 | 오직 `EventSource("/api/rooms/{id}/events")`의 `snapshot` 및 `flow` SSE 스트림만 구독 |
-| **브라우저 저장소** | `localStorage`에는 **가벼운 UI 설정만 저장** (테마, 패널 열림 상태, 프리셋, 동시성/심판 설정) | `window.addEventListener("storage")`를 통해 탭 간 라이트/다크 테마 자동 동기화 |
+| **역할** | 작성 및 읽기: 병렬 연구 또는 순차 채팅(`concurrency=1`), 지연 드래프트 방, `@역할`/`@#태그` 호출, 로컬 PDF 업로드, Deep Research, 교차 토론, 블라인드 심판, 비교, 보고서, 감사 | 순수 관찰(읽기 전용): 실시간/과거 실행 DAG 그래프, 수렴 버스, 워커별 간트 스윔레인, 단계별 리플레이 |
+| **상태 동기화** | `/api/ai/perspective` 및 `/api/ai/synthesize`에서 SSE Liveness(`90s` 유휴 워치독 + `<= 420자` 실시간 미리보기) 스트리밍; `PATCH /api/rooms/{id}`로 방 저장 | 오직 `EventSource("/api/rooms/{id}/events")`의 `snapshot` 및 `flow` SSE 스트림만 구독 |
+| **브라우저 저장소** | `localStorage`에 UI/실행 설정 저장 (테마, 5개 언어 선택, 패널 열림 상태, 프리셋, 동시성/심판 설정) | `window.addEventListener("storage")`를 통해 탭 간 라이트/다크 테마 자동 동기화 |
 
 ---
 
-## 3. WebChat 백엔드 아키텍처 (`app/` — 10개 단일 책임 모듈)
+## 3. WebChat 백엔드 아키텍처 (`app/` — 11개 단일 책임 모듈)
 
-백엔드는 역할별로 명확히 분리된 10개의 Python 모듈로 구성됩니다.
+백엔드는 역할별로 명확히 분리된 11개의 Python 모듈로 구성됩니다.
 
 1. **`main.py`**: 앱 팩토리(`create_app`), `RoomStorage`·`BridgeClient`·`ProviderStore` 초기화, `dist/assets` 마운트 및 SPA 폴백(`/`·`/flow`) 처리.
-2. **`config.py`**: `.env`에서 로드하는 불변 `Settings` dataclass(기본값 `PORT=3000`, `BRIDGE_URL=http://127.0.0.1:10000`, `DEFAULT_MODEL=gemini-4-hydrogen`, `BRIDGE_TIMEOUT_S=250.0`, `BRIDGE_MAX_RETRIES=2`).
+2. **`config.py`**: `.env`에서 로드하는 불변 `Settings` dataclass(기본값 `PORT=3000`, `BRIDGE_URL=http://127.0.0.1:10000`, `DEFAULT_MODEL=gemini-neon`, `BRIDGE_TIMEOUT_S=250.0`, `BRIDGE_MAX_RETRIES=2`; `BridgeClient` 기본 `idle_timeout_s = 90s`).
 3. **`storage.py` (`RoomStorage`)**:
    - 각 연구 방을 `data/rooms/<room_id>/`에 영구 저장 (`meta.json` 원자적 쓰기, `sources.json`, `events.jsonl` append-only NDJSON).
    - 방별 인메모리 `asyncio.Queue` 구독자 팬아웃과 20초 주기 `: ping` 하트비트로 실시간 SSE를 유지하고, 빈 저장소에서는 깨끗한 빈 방(`room-default`) 1개만 생성합니다.
 4. **`providers.py` (`ProviderStore` & `LaneNameStore`)**:
    - 기본 `bridge-local` 및 사용자 추가 `bridge`·`gemini_api`·`openai_compat` 공급자를 `data/providers.json`에 관리하고 모든 API 키를 마스킹(`AIza...9x2Q`)합니다.
-   - `exclude_lanes` 인자를 `BridgeClient.chat_stateless`로 전달하며 계정 별칭(`acc1..accN`)을 `data/lane_names.json`에 저장합니다.
+   - Bridge 모델 탐색 시 `hydrogen`을 제외하고 `gemini-neon`을 우선 선택하며 Guest 모드에서는 Gemini Web 기본 모델(`gemini-auto`/`unspecified`)로 폴백합니다.
 5. **`bridge.py` (`BridgeClient`)**:
-   - **무상태 격리 호출 (`X-DSH-Ephemeral: 1`)**: `system_instruction`과 `user_prompt`를 단일 `role: "user"` 메시지로 컴파일하고 `X-DSH-Ephemeral: 1`(워커의 영구 세션·모델 기본값·핸드오프 원장 비오염) 및 선택적 `X-Exclude-Lanes`(심판 교차 계정 라우팅)를 전송합니다.
-   - **이중 라우팅 모드**: Gateway `:10000` 자동 분산(`X-Gateway-Lane`/`X-Actual-Model`/`X-Fallback-From` 수신) 또는 고정 계정 Fail-Closed 루프백 직접 호출(`pinned_lane_id`, 비활성 시 `HTTP 502` 반환).
-   - **Profile Vault 프록시 & 복원력**: 동적 워커 생성(`/v1/lanes/create`) 및 로그인/동기화 프록시, `Retry-After` 존중 지수 백오프(`{408, 429, 500, 502, 503, 504}`), `parse_resilient_json` 복구 기능을 제공합니다.
+   - **무상태 SSE Liveness (`stream=True`, `X-DSH-Ephemeral: 1`, `X-DSH-Research-Mode: 1`)**: 단일 `role: "user"` 페이로드로 컴파일하고 `: dsh-status` 미리보기(`thought_preview`, `reply_preview`, 말미 `<= 420자`)와 `90s` `idle_timeout_s`를 적용해 180초 고정 상한을 제거하며, 구형 별칭을 `gemini-neon`으로 정규화(`canonical_bridge_model`)합니다.
+   - **이중 라우팅 모드**: Gateway `:10000` 자동 분산 또는 고정 계정 Fail-Closed 루프백 직접 호출(`pinned_lane_id`, 비활성 시 `HTTP 502` 반환).
+   - **Profile Vault 프록시 & 복원력**: 동적 워커 생성(`/v1/lanes/create`) 및 로그인/동기화 프록시, `Retry-After` 존중 지수 백오프, `parse_resilient_json` 복구 기능을 제공합니다.
 6. **`research.py`**:
    - arXiv Atom XML, OpenAlex Works API(역인덱스 초록 복원), Wikipedia Search API를 병렬 조회(`asyncio.gather`)하고 상위 3개 오픈 액세스 논문을 **PDF 전문**(`pypdf`, 최대 20페이지, `MAX_FULLTEXT_EXCERPT_LEN = 16000`)으로 자동 업그레이드합니다.
    - 로컬 PDF 업로드 추출(`extract_uploaded_pdf_source`, 최대 `15MB`, `25`페이지) 및 `_safe_get_following_redirects`를 통한 5단계 리다이렉트 SSRF 방어를 수행하며 `contentLevel`(`full_text` | `abstract_only` | `excerpt`)을 부여합니다.
 7. **`prompts.py`**:
    - 표준 모드(`MAX_HISTORY_CHARS = 8000`, `MAX_PERSPECTIVE_SOURCE_CHARS = 3000`) 및 심층 모드(`MAX_DEEP_HISTORY_CHARS = 60000`, `MAX_PRESERVED_RESEARCH_CHARS = 16000`, `MAX_PERSPECTIVE_SOURCE_CHARS_DEEP = 12000`) 컨텍스트 예산을 제어합니다.
-   - `[S#]`(원문 직접 근거)와 `[Suy luận từ S#]`(추론·계산) 분리 규칙 및 출처 깊이 태그(`[TOÀN VĂN]` / `[CHỈ CÓ TÓM TẮT (ABSTRACT)]`)를 강제합니다.
+   - **연구 모드**(`[S#]` vs `[Suy luận từ S#]` 엄격 분리)와 **채팅 모드**(`is_chat_mode_message`, 심판 평가 제외) 프롬프트를 구분 생성합니다.
 8. **`verifier.py`**:
    - 순수 Python 결정론적 검증기(`verify_perspective_turn`, `format_verification_for_judge`)로 `validCitations`, `inferredCitations`, `invalidCitations`(조작 ID), `abstractOnlyCited`, 그리고 `[S#]` 문장 내 수치 주장(`%`, 소수점, 표본 수 `n=...`)과 원문 간 정합성을 검사합니다.
-9. **`judge.py`**:
-   - 양방향 익명화(`@handle ↔ Ứng viên A/B/C…`), 토론 참여 `used_lanes` 수집 후 `X-Exclude-Lanes` 전달, 출처 발췌(`MAX_JUDGE_SOURCE_EXCERPT = 6000`)와 `verifier.py` 감사 보고서 결합, 3축 루브릭 점수 산출 및 불완전 JSON 시 `fallbackScored` 경고를 처리합니다.
-10. **`routes.py`**: `/api/health`, `/api/lanes/*`, `/api/providers/*`, `/api/models`, `/api/rooms/*`, `/api/research/search`, `/api/research/upload-pdf`(`application/pdf` 바이트 또는 JSON `contentBase64`), `/api/ai/perspective`, `/api/ai/synthesize`를 제공하는 얇은 라우터입니다.
+9. **`claim_check.py`**:
+   - ALCE 스타일 문장 단위 주장 검증기(`run_claim_check`): 인용된 `[S#]` 문장을 추출해 독립 익명 LLM 검증(`MAX_SOURCE_CHARS_FOR_CLAIMS = 4000`) 후 원문 인용구 일치 시에만 `supported`/`partial`을 허용합니다.
+10. **`judge.py`**:
+   - 양방향 익명화(`@handle ↔ Ứng viên A/B/C…`), 기본 `DEFAULT_JUDGE_RUNS = 2`(최대 `3`) 순열 심판, 채팅 모드 메시지 제외, `X-Exclude-Lanes` 전달, 동일 계열 경고(`sameFamilyAsDebaters`), `verifier.py` + `claim_check.py` 통합 및 불완전 JSON 시 `fallbackScored` 플래그를 처리합니다.
+11. **`routes.py`**: `/api/health`, `/api/lanes/*`, `/api/providers/*`, `/api/models`, `/api/rooms/*`, `/api/research/search`, `/api/research/upload-pdf`, 그리고 `/api/ai/perspective`·`/api/ai/synthesize`용 `_run_with_optional_sse`(약 `2.5s` 하트비트 포함)를 제공하는 라우터입니다.
 
 ---
 
@@ -124,24 +127,24 @@ sequenceDiagram
     API->>ST: seq N 추가 및 SSE 발행
     ST-->>FM: event: flow (Stage 0 + 활성/비활성 AI 노드 표시)
 
-    par 최대 max_concurrency 병렬 워커
+    par 최대 max_concurrency 병렬 워커 (채팅 모드는 concurrency=1 강제)
         U->>API: POST /api/rooms/:id/flow-events (node_started)
-        U->>API: POST /api/ai/perspective (sources + detailMode)
-        API->>BR: POST /v1/chat/completions (X-DSH-Ephemeral: 1)
-        BR-->>API: 응답 + X-Gateway-Lane / X-Actual-Model
-        API->>VER: verify_perspective_turn(content, sources)
-        API-->>U: content + verification + citedSourceIds + rawPrompt
+        U->>API: POST /api/ai/perspective (Accept: text/event-stream, composerMode)
+        API->>BR: POST /v1/chat/completions (stream=True, X-DSH-Ephemeral: 1, X-DSH-Research-Mode: 1)
+        BR-->>U: event: status (: dsh-status + 2.5s 하트비트) -> 실시간 미리보기
+        API->>VER: verify_perspective_turn(content, sources) (연구 모드 전용)
+        API-->>U: event: result (content + verification + citedSourceIds + rawPrompt)
         U->>API: PATCH /api/rooms/:id (메시지·검증·감사 로그 저장)
         U->>API: POST /api/rooms/:id/flow-events (node_completed)
         ST-->>FM: event: flow (노드 완료 상태·지연 시간·간선 갱신)
     end
 
-    opt 교차 계정 블라인드 심판 (Blind Judge)
-        U->>API: POST /api/ai/synthesize (anonymize=true, judgeModel)
+    opt 다회 순열 블라인드 심판 & Claim-Check
+        U->>API: POST /api/ai/synthesize (judgeRuns=2, claimCheck=true)
         API->>VER: format_verification_for_judge(messages, sources)
-        API->>BR: 단일 JSON 평가 (X-DSH-Ephemeral: 1, X-Exclude-Lanes)
+        API->>BR: 순서 순열 JSON 평가 + run_claim_check (X-DSH-Ephemeral: 1, X-Exclude-Lanes)
         BR-->>API: JSON 판정 (코드 펜스·문법 오류 자동 복구)
-        API-->>U: 실명 복원 루브릭 + 보고서 + verificationSummary + 라이빙 아웃라인
+        API-->>U: 실명 복원 루브릭 + 보고서 + claimVerification + 라이빙 아웃라인
     end
 ```
 

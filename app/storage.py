@@ -56,9 +56,9 @@ def _atomic_write_json(path: Path, data: Any) -> None:
 class RoomStorage:
     """Manages persistent rooms, append-only JSONL flow events, and live SSE queues."""
 
-    def __init__(self, data_dir: Path, default_model: str = "gemini-4-hydrogen") -> None:
+    def __init__(self, data_dir: Path, default_model: str = "gemini-neon") -> None:
         self.data_dir = Path(data_dir)
-        self.default_model = default_model or "gemini-4-hydrogen"
+        self.default_model = default_model or "gemini-neon"
         self._subscribers: dict[str, set[asyncio.Queue[dict[str, Any]]]] = {}
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
