@@ -20,6 +20,7 @@ import {
 } from '../utils/themeAndExport.ts';
 import { MarkdownText } from './MarkdownText.tsx';
 import { countInlineCitations } from '../utils/citations.ts';
+import { citationAuditText } from '../utils/roomState.ts';
 import { describeRetrieval, formatClaimCounts, isWeakEvidenceSource, sourceTypeLabel } from '../utils/researchLabels.ts';
 import {
   formatBreakdownSummary,
@@ -251,10 +252,7 @@ export function ReportView({
   const validSourceIds = useMemo(() => new Set(room.sources.map((s) => s.id)), [room.sources]);
 
   const citationStats = useMemo(() => {
-    const allText = [
-      room.report?.executiveSummary ?? '',
-      ...room.messages.map((m) => m.content),
-    ].join('\n');
+    const allText = citationAuditText(room.messages, room.report?.executiveSummary);
     const { totalFound, validCount, inferredCount } = countInlineCitations(allText, validSourceIds);
     const invalidCount = Math.max(0, totalFound - validCount);
 

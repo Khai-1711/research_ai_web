@@ -41,6 +41,7 @@ import {
   searchResearchApi,
   uploadPdfSourceApi,
 } from '../utils/api.ts';
+import { nextSourceIds, uniqueHandle } from '../utils/roomState.ts';
 import {
   formatLaneDisplay,
   getPerspectiveColorVar,
@@ -371,7 +372,11 @@ export function ResearchLabApp({
 
   const handleAddPerspective = (p: Omit<Perspective, 'id'>) => {
     if (!activeRoom) return;
-    const nextRole: Perspective = { ...p, id: `p-${Date.now()}` };
+    const handle = uniqueHandle(
+      p.handle,
+      activeRoom.perspectives.map((x) => x.handle)
+    );
+    const nextRole: Perspective = { ...p, handle, id: `p-${Date.now()}` };
     persistRoom({
       ...activeRoom,
       perspectives: [...activeRoom.perspectives, nextRole],
@@ -380,10 +385,20 @@ export function ResearchLabApp({
 
   const handleUpdatePerspective = (perspectiveId: string, patch: Partial<Perspective>) => {
     if (!activeRoom) return;
+    const nextPatch =
+      patch.handle === undefined
+        ? patch
+        : {
+            ...patch,
+            handle: uniqueHandle(
+              patch.handle,
+              activeRoom.perspectives.filter((p) => p.id !== perspectiveId).map((p) => p.handle)
+            ),
+          };
     persistRoom({
       ...activeRoom,
       perspectives: activeRoom.perspectives.map((p) =>
-        p.id === perspectiveId ? { ...p, ...patch } : p
+        p.id === perspectiveId ? { ...p, ...nextPatch } : p
       ),
     });
   };
@@ -1052,10 +1067,10 @@ export function ResearchLabApp({
     setIsBusy(true);
     try {
       const searchRes = await searchResearchApi({ query });
-      const existingCount = roomSnapshot.sources.length;
+      const newSourceIds = nextSourceIds(roomSnapshot.sources, searchRes.items.length);
       const newSources: SourceItem[] = searchRes.items.map((item, idx) => ({
         ...item,
-        id: `S${existingCount + idx + 1}`,
+        id: newSourceIds[idx],
       }));
 
       const nextRound =
@@ -1202,7 +1217,7 @@ export function ResearchLabApp({
     pdfFile?: File;
   }) => {
     if (!activeRoom) return;
-    const nextId = `S${activeRoom.sources.length + 1}`;
+    const [nextId] = nextSourceIds(activeRoom.sources, 1);
     let added: SourceItem;
 
     if (payload.pdfFile) {
