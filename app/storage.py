@@ -28,6 +28,36 @@ def safe_room_id(room_id: str) -> str:
     return clean
 
 
+def _next_flow_seq(events: list[dict[str, Any]]) -> int:
+    """Max valid integer seq + 1; missing / non-numeric / bool seq values are ignored."""
+    best = 0
+    for event in events:
+        seq = event.get("seq") if isinstance(event, dict) else None
+        if isinstance(seq, bool):
+            continue
+        if isinstance(seq, int):
+            value: float = seq
+        elif isinstance(seq, float) and seq.is_integer():
+            value = seq
+        else:
+            continue
+        if value > best:
+            best = int(value)
+    return best + 1
+
+
+def _needs_leading_newline(path: Path) -> bool:
+    """True when an existing non-empty file lost its trailing newline (killed mid-append)."""
+    try:
+        if path.stat().st_size <= 0:
+            return False
+        with path.open("rb") as f:
+            f.seek(-1, os.SEEK_END)
+            return f.read(1) != b"\n"
+    except OSError:
+        return False
+
+
 def _atomic_write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_name: str | None = None
@@ -168,8 +198,14 @@ class RoomStorage:
             return False
         if not room_dir.exists():
             return False
-        shutil.rmtree(room_dir, ignore_errors=True)
-        return True
+        try:
+            shutil.rmtree(room_dir, ignore_errors=True)
+        except OSError:
+            pass
+        try:
+            return not room_dir.exists()
+        except OSError:
+            return False
 
     def write_flow_events(self, room_id: str, events: list[dict[str, Any]]) -> None:
         room_dir = self._room_dir(room_id)
@@ -180,18 +216,28 @@ class RoomStorage:
         (room_dir / "events.jsonl").write_text(text, encoding="utf-8")
 
     def get_flow_events(self, room_id: str) -> list[dict[str, Any]]:
+        """Line-by-line tolerant reader: one damaged line never loses the others."""
         try:
             events_path = self._room_dir(room_id) / "events.jsonl"
+        except ValueError:
+            return []
+        try:
             if not events_path.exists():
                 return []
-            out: list[dict[str, Any]] = []
-            for line in events_path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if line:
-                    out.append(json.loads(line))
-            return out
-        except (ValueError, OSError, json.JSONDecodeError):
+            raw = events_path.read_bytes()
+        except OSError:
             return []
+        out: list[dict[str, Any]] = []
+        for chunk in raw.split(b"\n"):
+            if not chunk.strip():
+                continue
+            try:
+                parsed = json.loads(chunk.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError):
+                continue
+            if isinstance(parsed, dict):
+                out.append(parsed)
+        return out
 
     def get_raw_events_jsonl(self, room_id: str) -> str:
         try:
@@ -205,14 +251,17 @@ class RoomStorage:
         room_dir = self._room_dir(key)
         room_dir.mkdir(parents=True, exist_ok=True)
         existing = self.get_flow_events(key)
-        next_seq = int(existing[-1].get("seq", 0)) + 1 if existing else 1
+        next_seq = _next_flow_seq(existing)
         full_event = {
             **event_without_seq,
             "room_id": key,
             "seq": next_seq,
             "timestamp": event_without_seq.get("timestamp") or utc_now_iso(),
         }
-        with (room_dir / "events.jsonl").open("a", encoding="utf-8") as f:
+        events_path = room_dir / "events.jsonl"
+        with events_path.open("a", encoding="utf-8") as f:
+            if _needs_leading_newline(events_path):
+                f.write("\n")
             f.write(json.dumps(full_event, ensure_ascii=False) + "\n")
             f.flush()
 
