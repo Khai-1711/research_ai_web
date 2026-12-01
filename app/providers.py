@@ -14,6 +14,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote, quote_plus
 
 import httpx
 
@@ -29,6 +30,34 @@ def mask_secret(secret: str) -> str:
     if len(raw) <= 8:
         return "*" * len(raw)
     return f"{raw[:4]}...{raw[-4:]}"
+
+
+_KEY_QUERY_RE = re.compile(r"(?i)\b(key|api[_-]?key)\s*=\s*[^&\s\"'\\)<>]+")
+
+
+def _scrub_secret(text: Any, api_key: str) -> str:
+    """Replace an API key (raw or URL-encoded) and any `key=` query value with `***`."""
+    out = "" if text is None else str(text)
+    out = _KEY_QUERY_RE.sub(lambda m: f"{m.group(1)}=***", out)
+    key = (api_key or "").strip()
+    if key:
+        for variant in dict.fromkeys((key, quote(key, safe=""), quote_plus(key))):
+            if variant:
+                out = out.replace(variant, "***")
+    return out
+
+
+def _secret_error(api_key: str, *chunks: Any, limit: int | None = None) -> BridgeCallError:
+    """Build a BridgeCallError whose message is scrubbed BEFORE any truncation."""
+    parts: list[str] = []
+    for chunk in chunks:
+        if chunk is None:
+            continue
+        cleaned = _scrub_secret(chunk, api_key)
+        if limit is not None:
+            cleaned = cleaned[:limit]
+        parts.append(cleaned)
+    return BridgeCallError(" ".join(parts))
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -401,19 +430,43 @@ async def _call_gemini_official_api(
         async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)) as client:
             resp = await client.post(
                 endpoint,
-                params={"key": api_key},
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
                 json=payload,
             )
     except httpx.HTTPError as exc:
-        raise BridgeCallError(f"Lỗi kết nối Gemini API: {exc}") from exc
+        # `from None`: the httpx message embeds the request URL, which may carry a key.
+        raise _secret_error(api_key, "Lỗi kết nối Gemini API:", exc) from None
 
     if resp.status_code != 200:
-        raise BridgeCallError(f"Gemini API trả HTTP {resp.status_code}: {resp.text[:240]}")
+        raise _secret_error(api_key, f"Gemini API trả HTTP {resp.status_code}:", resp.text, limit=240)
 
-    data = resp.json()
-    candidates = data.get("candidates") or []
-    parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise _secret_error(api_key, "Gemini API trả về JSON không hợp lệ:", exc) from None
+
+    if not isinstance(data, dict):
+        raise _secret_error(api_key, "Gemini API trả về cấu trúc không hợp lệ (gốc không phải object).")
+    candidates = data.get("candidates")
+    if candidates is None:
+        candidates = []
+    if not isinstance(candidates, list):
+        raise _secret_error(api_key, "Gemini API trả về 'candidates' không phải danh sách.")
+    if not candidates:
+        raise BridgeCallError("Gemini API trả về nội dung rỗng.")
+    candidate = candidates[0]
+    if not isinstance(candidate, dict):
+        raise _secret_error(api_key, "Gemini API trả về candidate không phải object.")
+    content = candidate.get("content")
+    if content is None:
+        content = {}
+    if not isinstance(content, dict):
+        raise _secret_error(api_key, "Gemini API trả về 'content' không phải object.")
+    parts = content.get("parts")
+    if parts is None:
+        parts = []
+    if not isinstance(parts, list):
+        raise _secret_error(api_key, "Gemini API trả về 'parts' không phải danh sách.")
     text = "".join(str(p.get("text") or "") for p in parts if isinstance(p, dict)).strip()
     if not text:
         raise BridgeCallError("Gemini API trả về nội dung rỗng.")
@@ -463,16 +516,34 @@ async def _call_openai_compat_api(
                 json={"model": model, "stream": False, "messages": messages},
             )
     except httpx.HTTPError as exc:
-        raise BridgeCallError(f"Lỗi kết nối API ({clean}): {exc}") from exc
+        # `from None`: the httpx message embeds the request URL, which may carry a key.
+        raise _secret_error(api_key, f"Lỗi kết nối API ({clean}):", exc) from None
 
     if resp.status_code != 200:
-        raise BridgeCallError(f"API trả HTTP {resp.status_code}: {resp.text[:240]}")
+        raise _secret_error(api_key, f"API trả HTTP {resp.status_code}:", resp.text, limit=240)
 
-    data = resp.json()
-    choices = data.get("choices") or []
+    try:
+        data = resp.json()
+    except ValueError as exc:
+        raise _secret_error(api_key, "API trả về JSON không hợp lệ:", exc) from None
+
+    if not isinstance(data, dict):
+        raise _secret_error(api_key, "API trả về cấu trúc không hợp lệ (gốc không phải object).")
+    choices = data.get("choices")
+    if choices is None:
+        choices = []
+    if not isinstance(choices, list):
+        raise _secret_error(api_key, "API trả về 'choices' không phải danh sách.")
     content = ""
-    if choices and isinstance(choices[0], dict):
-        msg = choices[0].get("message") or {}
+    if choices:
+        choice = choices[0]
+        if not isinstance(choice, dict):
+            raise _secret_error(api_key, "API trả về choice không phải object.")
+        msg = choice.get("message")
+        if msg is None:
+            msg = {}
+        if not isinstance(msg, dict):
+            raise _secret_error(api_key, "API trả về 'message' không phải object.")
         raw = msg.get("content")
         if isinstance(raw, list):
             content = "".join(str(p.get("text", "")) for p in raw if isinstance(p, dict)).strip()
