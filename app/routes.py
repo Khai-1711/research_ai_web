@@ -9,6 +9,7 @@ import asyncio
 import base64
 import binascii
 import json
+import re
 import time
 from typing import Any
 from urllib.parse import unquote
@@ -58,6 +59,32 @@ __all__ = [
     "format_conversation_history",
     "build_api_router",
 ]
+
+
+# A client-supplied room id must survive `safe_room_id` unchanged, otherwise two
+# different ids can collapse into the same folder on disk (e.g. "lab.1" / "lab-.1").
+_ROOM_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _int_seq(event: Any) -> int | None:
+    """Integer `seq` of an event, or None when missing / bool / non-numeric / fractional."""
+    seq = event.get("seq") if isinstance(event, dict) else None
+    if isinstance(seq, bool):
+        return None
+    if isinstance(seq, int):
+        return seq
+    if isinstance(seq, float) and seq.is_integer():
+        return int(seq)
+    return None
+
+
+def _max_int_seq(events: list[Any]) -> int | None:
+    best: int | None = None
+    for event in events:
+        value = _int_seq(event)
+        if value is not None and (best is None or value > best):
+            best = value
+    return best
 
 
 def build_api_router(
@@ -222,9 +249,25 @@ def build_api_router(
 
     @router.post("/rooms")
     async def create_room(request: Request):
-        body = await request.json()
+        try:
+            body = await request.json()
+        except ValueError:
+            return JSONResponse(status_code=400, content={"error": "Body không phải JSON hợp lệ."})
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "Body phải là một object JSON."})
+        raw_id = body.get("id")
+        if not raw_id:
+            rid = f"room-{int(time.time() * 1000)}"
+        else:
+            rid = str(raw_id)
+            if not _ROOM_ID_RE.fullmatch(rid):
+                return JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "ID phòng không hợp lệ: chỉ nhận 1-64 ký tự trong [A-Za-z0-9_-]."
+                    },
+                )
         now = utc_now_iso()
-        rid = str(body.get("id") or "").strip() or f"room-{int(time.time() * 1000)}"
         title = str(body.get("title") or "").strip() or "Phòng nghiên cứu mới"
         room: dict[str, Any] = {
             "id": rid,
@@ -239,6 +282,8 @@ def build_api_router(
             or {"consensus": [], "contradictions": [], "gaps": []},
             "audit": body.get("audit") or [],
         }
+        if body.get("composerMode") in ("chat", "research"):
+            room["composerMode"] = body["composerMode"]
         if body.get("report") is not None:
             room["report"] = body["report"]
         storage.save_room(room)
@@ -249,7 +294,12 @@ def build_api_router(
         existing = storage.get_room(room_id)
         if not existing:
             return JSONResponse(status_code=404, content={"error": "Không tìm thấy phòng."})
-        patch = await request.json()
+        try:
+            patch = await request.json()
+        except ValueError:
+            return JSONResponse(status_code=400, content={"error": "Body không phải JSON hợp lệ."})
+        if not isinstance(patch, dict):
+            return JSONResponse(status_code=400, content={"error": "Body phải là một object JSON."})
         updated = {**existing, **patch, "id": existing["id"], "updatedAt": utc_now_iso()}
         storage.save_room(updated)
         return {"room": updated}
@@ -264,18 +314,30 @@ def build_api_router(
     @router.get("/rooms/{room_id}/events")
     async def stream_room_events(room_id: str, request: Request):
         async def _gen():
-            history = storage.get_flow_events(room_id)
-            yield f"event: snapshot\ndata: {json.dumps(history, ensure_ascii=False)}\n\n"
+            # Subscribe BEFORE reading history: an event appended in between reaches both the
+            # queue and the snapshot, and the seq guard below delivers it exactly once.
             q, unsubscribe = storage.subscribe(room_id)
             try:
+                history = storage.get_flow_events(room_id)
+                last_seq = _max_int_seq(history)
+                yield f"event: snapshot\ndata: {json.dumps(history, ensure_ascii=False)}\n\n"
                 while True:
                     if await request.is_disconnected():
                         break
                     try:
                         ev = await asyncio.wait_for(q.get(), timeout=20.0)
-                        yield f"event: flow\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
                     except asyncio.TimeoutError:
                         yield ": ping\n\n"
+                        continue
+                    seq = _int_seq(ev)
+                    if seq is None:
+                        # Legacy event without a usable seq: never drop it.
+                        yield f"event: flow\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                        continue
+                    if last_seq is not None and seq <= last_seq:
+                        continue
+                    last_seq = seq
+                    yield f"event: flow\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
             finally:
                 unsubscribe()
 
