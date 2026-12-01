@@ -38,6 +38,11 @@ _NO_SYNTHESIS_TEXT = (
 )
 
 
+# Ranh giới từ: ký tự word HOẶC dấu thanh ghép (combining mark) đều tính là "nằm trong một từ",
+# để không cắt mất một phần của từ dài hơn (kể cả tiếng Việt ở dạng NFD: "Hoa" trong "Hoàng").
+_WORD_BOUNDARY_CHARS = r"[\w\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
+
+
 def mask_handles_in_text(text: str, alias_map: dict[str, str]) -> str:
     """Che danh tính @handle trong văn bản bằng mã ẩn danh tương ứng."""
     out = str(text or "")
@@ -48,10 +53,11 @@ def mask_handles_in_text(text: str, alias_map: dict[str, str]) -> str:
         if not handle or handle == alias:
             continue
         pattern = re.compile(
-            rf"(?:^|(?<=[\s(\[\{{'\",.:;!?/]))@?{re.escape(handle)}(?=$|[\s)\]\}}'\",.:;!?/])",
+            rf"(?<!{_WORD_BOUNDARY_CHARS})@?{re.escape(handle)}(?!{_WORD_BOUNDARY_CHARS})",
             flags=re.IGNORECASE,
         )
-        out = pattern.sub(alias, out)
+        # Thay thế theo hàm để alias chứa "\" hoặc "\1" được chèn nguyên văn.
+        out = pattern.sub(lambda _m, _alias=str(alias): _alias, out)
     return out
 
 

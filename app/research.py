@@ -10,6 +10,7 @@ import io
 import ipaddress
 import re
 import socket
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -66,6 +67,25 @@ _VI_ACADEMIC_HINTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("giáo dục", "sinh viên", "học tập"), "education university learning"),
 )
 
+# Trigger chỉ được khớp khi là TỪ/CỤM TỪ trọn vẹn (Unicode-aware), để "ai" không bắn trong
+# "training", "email", "maintain", "brain". Dấu thanh ghép cũng tính là ranh giới trong từ.
+_TRIGGER_EDGE = r"[\w\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
+
+
+def _compile_trigger_pattern(triggers: tuple[str, ...]) -> re.Pattern[str]:
+    alternatives = [
+        r"[\s\u00a0]+".join(re.escape(part) for part in trigger.split()) for trigger in triggers
+    ]
+    return re.compile(
+        rf"(?<!{_TRIGGER_EDGE})(?:{'|'.join(alternatives)})(?!{_TRIGGER_EDGE})",
+        flags=re.IGNORECASE,
+    )
+
+
+_VI_ACADEMIC_HINT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
+    (_compile_trigger_pattern(triggers), expansion) for triggers, expansion in _VI_ACADEMIC_HINTS
+)
+
 
 def normalize_academic_query(raw_query: str) -> str:
     """Làm sạch câu lệnh hội thoại tiếng Việt và bổ sung từ khóa học thuật chuẩn để tìm đúng nguồn."""
@@ -85,9 +105,9 @@ def normalize_academic_query(raw_query: str) -> str:
     base_query = " ".join(core_tokens) if core_tokens else cleaned
 
     hints: list[str] = []
-    full_low = (cleaned + " " + base_query).lower()
-    for triggers, expansion in _VI_ACADEMIC_HINTS:
-        if any(tr in full_low for tr in triggers):
+    full_low = unicodedata.normalize("NFC", f"{cleaned} {base_query}").lower()
+    for trigger_pattern, expansion in _VI_ACADEMIC_HINT_PATTERNS:
+        if trigger_pattern.search(full_low):
             for word in expansion.split():
                 if word.lower() not in full_low and word.lower() not in " ".join(hints).lower():
                     hints.append(word)
