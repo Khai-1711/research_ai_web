@@ -41,6 +41,36 @@ _NO_SYNTHESIS_TEXT = (
 # Ranh giới từ: ký tự word HOẶC dấu thanh ghép (combining mark) đều tính là "nằm trong một từ",
 # để không cắt mất một phần của từ dài hơn (kể cả tiếng Việt ở dạng NFD: "Hoa" trong "Hoàng").
 _WORD_BOUNDARY_CHARS = r"[\w\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
+_COMBINING_MARK_CHARS = r"[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
+# Chữ Hangul/Han/Kana: KHÔNG dính liền từ với handle Latinh, nên không được chặn việc khớp.
+_CJK_WORD_CHARS = (
+    r"[\u1100-\u11ff\u2e80-\u2eff\u2f00-\u2fdf\u3040-\u309f\u30a0-\u30ff\u3130-\u318f"
+    r"\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\uac00-\ud7a3\ud7b0-\ud7ff"
+    r"\uf900-\ufaff\uff66-\uff9f"
+    r"\U00020000-\U0002a6df\U0002a700-\U0002ebef\U0002f800-\U0002fa1f\U00030000-\U000323af]"
+)
+_WORD_BOUNDARY_RE = re.compile(_WORD_BOUNDARY_CHARS)
+_COMBINING_MARK_RE = re.compile(_COMBINING_MARK_CHARS)
+_CJK_WORD_RE = re.compile(_CJK_WORD_CHARS)
+
+
+def _neighbour_blocks(text: str, pos: int, step: int, edge_char: str, explicit_at: bool) -> bool:
+    """Ký tự kề handle có chặn khớp không; bỏ qua dãy "_" nhấn mạnh Markdown kề sát."""
+    idx = pos
+    while 0 <= idx < len(text) and text[idx] == "_":
+        idx += step
+    if idx < 0 or idx >= len(text):
+        return False  # mép văn bản (kể cả sau dãy "_")
+    ch = text[idx]
+    if _COMBINING_MARK_RE.match(ch):
+        return True  # dấu thanh ghép: vẫn cùng một từ
+    if not _WORD_BOUNDARY_RE.match(ch):
+        return False  # dấu câu/khoảng trắng không bao giờ chặn
+    if _CJK_WORD_RE.match(ch):
+        if _CJK_WORD_RE.match(edge_char):
+            return not explicit_at  # handle CJK chỉ tách khỏi chữ CJK khi có "@" tường minh
+        return False
+    return True
 
 
 def mask_handles_in_text(text: str, alias_map: dict[str, str]) -> str:
@@ -48,17 +78,33 @@ def mask_handles_in_text(text: str, alias_map: dict[str, str]) -> str:
     out = str(text or "")
     if not out or not alias_map:
         return out
-    for handle in sorted(alias_map.keys(), key=len, reverse=True):
-        alias = alias_map[handle]
-        if not handle or handle == alias:
-            continue
-        pattern = re.compile(
-            rf"(?<!{_WORD_BOUNDARY_CHARS})@?{re.escape(handle)}(?!{_WORD_BOUNDARY_CHARS})",
-            flags=re.IGNORECASE,
-        )
-        # Thay thế theo hàm để alias chứa "\" hoặc "\1" được chèn nguyên văn.
-        out = pattern.sub(lambda _m, _alias=str(alias): _alias, out)
-    return out
+    handles = [h for h in sorted(alias_map, key=len, reverse=True) if h and h != alias_map[h]]
+    if not handles:
+        return out
+    alias_by_handle: dict[str, str] = {}
+    for handle in handles:
+        alias_by_handle.setdefault(handle.lower(), str(alias_map[handle]))
+    pattern = re.compile(
+        r"@?(" + "|".join(re.escape(h) for h in handles) + r")",
+        flags=re.IGNORECASE,
+    )
+
+    def _replace(match: re.Match[str]) -> str:
+        handle_text = match.group(1)
+        alias = alias_by_handle.get(handle_text.lower())
+        if alias is None:
+            return match.group(0)
+        explicit_at = match.start(1) > match.start(0)
+        blocked_left = _neighbour_blocks(out, match.start(0) - 1, -1, handle_text[0], explicit_at)
+        if blocked_left and not explicit_at:
+            return match.group(0)
+        if _neighbour_blocks(out, match.end(0), 1, handle_text[-1], explicit_at):
+            return match.group(0)
+        # "@" dính vào một từ khác (vd "foo@Alpha"): giữ "@" nguyên văn, chỉ che handle.
+        return f"@{alias}" if blocked_left else alias
+
+    # Thay một lượt duy nhất (handle dài hơn thắng) để alias vừa chèn không bị quét lại.
+    return pattern.sub(_replace, out)
 
 
 def unmask_handles_in_text(text: str, reverse_alias: dict[str, str]) -> str:
